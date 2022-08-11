@@ -1,0 +1,24 @@
+[
+    {
+        "iconUrl": "https://dorabash.in/wp-content/uploads/2025/11/20210525_121800-6.png",
+        "fileHash": "sha256-9eba3c8077fcb4ba7b6c9b4cd287ede85f7e90b1ef4c5c5f92b377057c261527",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/privacyfreak84/TestPlugins",
+        "fileSize": 139737,
+        "status": 1,
+        "language": "hi",
+        "authors": [
+            "Dorara"
+        ],
+        "tvTypes": [
+            "Anime",
+            "AnimeMovie",
+            "Cartoon"
+        ],
+        "version": 13,
+        "internalName": "DoraStream",
+        "description": "Doraemon movies, seasons, specials and short movies from Dora Bash",
+        "url": "https://raw.githubusercontent.com/privacyfreak84/TestPlugins/builds/DoraStream.cs3",
+        "name": "DoraStream"
+    }
+]
