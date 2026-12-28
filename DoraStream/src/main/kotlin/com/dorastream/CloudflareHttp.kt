@@ -1,0 +1,143 @@
+package com.dorastream
+
+import com.lagradost.cloudstream3.ErrorLoadingException
+import com.lagradost.cloudstream3.app
+import java.io.IOException
+import java.net.URI
+import java.net.URLEncoder
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Interceptor
+import okhttp3.Response
+
+class CfResponse(val code: Int, val body: String, private val mitigated: String) {
+    /**
+     * True only for a response that is itself a Cloudflare challenge. The status or header has to
+     * say so first, because normal pages here also carry Cloudflare script tags.
+     */
+    val isChallenge: Boolean
+        get() {
+            if (mitigated.equals("challenge", ignoreCase = true)) return true
+            if (code != 403 && code != 503) return false
+            val head = body.take(6000).lowercase()
+            return CHALLENGE_MARKS.any { it in head }
+        }
+
+    private companion object {
+        val CHALLENGE_MARKS = listOf(
+            "<title>just a moment", "_cf_chl_opt", "id=\"challenge-form\"",
+            "cf-browser-verification", "checking your browser before accessing",
+        )
+    }
+}
+
+internal fun hostOf(url: String): String =
+    runCatching { URI(url).host }.getOrNull().orEmpty().removePrefix("www.")
+
+internal fun isSameSite(host: String, site: String): Boolean =
+    site.isNotEmpty() && (host == site || host.endsWith(".$site"))
+
+internal fun encodeForm(form: Map<String, String>): String = form.entries.joinToString("&") { (key, value) ->
+    URLEncoder.encode(key, "UTF-8") + "=" + URLEncoder.encode(value, "UTF-8")
+}
+
+/** Joins two Cookie headers. Where both have a name, [fresh] wins: sending both confuses the server. */
+internal fun mergeCookies(existing: String, fresh: String): String {
+    val merged = LinkedHashMap<String, String>()
+    (existing.split(";") + fresh.split(";")).map { it.trim() }.filter { it.isNotEmpty() }
+        .forEach { merged[it.substringBefore("=")] = it }
+    return merged.values.joinToString("; ")
+}
+
+/** Adds the saved Cloudflare session to a request. Does nothing until a check has been passed. */
+object CloudflareSessionInterceptor : Interceptor {
+    override fun intercept(chain: Interceptor.Chain): Response {
+        val original = chain.request()
+        val cookies = CloudflareSession.cookies
+        if (cookies.isEmpty()) return chain.proceed(original)
+
+        val request = original.newBuilder()
+            .removeHeader("X-Requested-With")
+            .header("Cookie", mergeCookies(original.header("Cookie").orEmpty(), cookies))
+        if (CloudflareSession.userAgent.isNotEmpty()) request.header("User-Agent", CloudflareSession.userAgent)
+        return chain.proceed(request.build())
+    }
+}
+
+/** Headers for posters, which the app loads separately from our own requests. */
+fun posterHeaders(siteUrl: String): Map<String, String> = buildMap {
+    put("referer", "$siteUrl/")
+    if (CloudflareSession.userAgent.isNotEmpty()) put("User-Agent", CloudflareSession.userAgent)
+    if (CloudflareSession.cookies.isNotEmpty()) put("Cookie", CloudflareSession.cookies)
+}
+
+/** Loads pages from a site behind Cloudflare. */
+object CloudflareHttp {
+    private const val QUICK_TIMEOUT_MS = 15_000L
+
+    /**
+     * Set when Cloudflare let the WebView in but still refuses the app's own requests with the
+     * same cookies. Asking again would only repeat the check, so pages then go through the WebView.
+     */
+    @Volatile
+    private var useWebView = false
+
+    /** Call when the session is cleared, so the faster direct route gets another chance. */
+    fun reset() {
+        useWebView = false
+    }
+
+    /**
+     * @param checkUrl the page to run the check on. Passing it covers the whole site, so this can
+     * be a plain list instead of an episode page with a video player in it.
+     * @throws ErrorLoadingException if the check isn't passed.
+     */
+    suspend fun load(url: String, form: Map<String, String>? = null, checkUrl: String): String {
+        if (!useWebView) {
+            val direct = loadDirect(url, form)
+            if (!direct.isChallenge) return direct.body
+        }
+
+        repeat(2) {
+            CloudflareSolver.ensureReady(checkUrl)
+            if (!useWebView) {
+                val direct = loadDirect(url, form)
+                if (!direct.isChallenge) return direct.body
+                useWebView = true
+            }
+            val viaPage = CloudflareSolver.request(url, form?.let(::encodeForm))
+            if (viaPage != null && viaPage.code != 0 && !viaPage.isChallenge) return viaPage.body
+            // The page's own session has expired, or the page died. Check once more.
+            CloudflareSolver.discard()
+        }
+        throw ErrorLoadingException("Cloudflare is still blocking this page.")
+    }
+
+    /** If the site is blocking us, gets a check under way before anyone needs it. */
+    suspend fun prepare(checkUrl: String) {
+        val blocked = try {
+            loadDirect(checkUrl, null).isChallenge
+        } catch (_: IOException) {
+            false
+        }
+        if (blocked) CloudflareSolver.startEarly(checkUrl)
+    }
+
+    /** Like [load], but returns null instead of ever starting a check. */
+    suspend fun loadWithoutCheck(url: String): String? = withTimeoutOrNull(QUICK_TIMEOUT_MS) {
+        try {
+            val response = if (useWebView) CloudflareSolver.request(url, null) else loadDirect(url, null)
+            response?.takeIf { it.code in 200..299 && !it.isChallenge }?.body
+        } catch (_: IOException) {
+            null
+        }
+    }
+
+    private suspend fun loadDirect(url: String, form: Map<String, String>?): CfResponse {
+        val response = if (form == null) {
+            app.get(url, interceptor = CloudflareSessionInterceptor)
+        } else {
+            app.post(url, data = form, interceptor = CloudflareSessionInterceptor)
+        }
+        return CfResponse(response.code, response.text, response.headers["cf-mitigated"].orEmpty())
+    }
+}
