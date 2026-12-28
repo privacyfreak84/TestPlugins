@@ -317,15 +317,6 @@ class DoraStream : MainAPI() {
         val document = getWatchPage(data, LINKS_FRESH_MS)
         prefetchNextEpisodes(document, data)
         val servers = parseServers(document)
-        if (!isCasting && CloudflareSession.manualBysePlayer) {
-            val byseServers = servers.filter(::isByseServer)
-            if (byseServers.isNotEmpty()) {
-                ActivityLog.add("Byse: opening its WebView for manual human verification")
-                fallbackScope.launch { SitePlayer.offerManualByse(data, byseServers) }
-                return false
-            }
-            ActivityLog.add("Byse manual verification is enabled, but this page lists no Byse server")
-        }
         var results = resolveAll(servers, data, subtitleCallback, callback)
 
         if (results.none { it.links > 0 }) {
@@ -335,12 +326,30 @@ class DoraStream : MainAPI() {
                 results = resolveAll(newer, data, subtitleCallback, callback)
             }
         }
+
+        // Always try every listed server first. If Byse's automatic extractor fails, its browser
+        // can be offered as a fallback without discarding links already returned by other hosts.
+        val failedByseServers = if (!isCasting && CloudflareSession.manualBysePlayer) {
+            results.asSequence()
+                .filter { it.links == 0 && isByseServer(it.server) }
+                .map { it.server }
+                .toList()
+        } else {
+            emptyList()
+        }
+        if (failedByseServers.isNotEmpty()) {
+            ActivityLog.add("Byse automatic extraction returned no links; offering browser verification")
+            fallbackScope.launch { SitePlayer.offerManualByse(data, failedByseServers) }
+        }
+
         if (results.any { it.links > 0 }) return true
 
         val problems = results.map { it.describe() }.ifEmpty { listOf("The page lists no servers") }
         ActivityLog.add("No links for ${data.trimEnd('/').substringAfterLast('/')}: ${problems.joinToString("; ")}")
         SavedPages.expire(data, LINKS_FRESH_MS)
-        if (!isCasting) fallbackScope.launch { SitePlayer.offer(data, results.map { it.server }, problems) }
+        if (!isCasting && failedByseServers.isEmpty()) {
+            fallbackScope.launch { SitePlayer.offer(data, results.map { it.server }, problems) }
+        }
         return false
     }
 
