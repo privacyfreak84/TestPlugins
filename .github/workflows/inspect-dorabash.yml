@@ -47,23 +47,40 @@ jobs:
           chmod +x "$JADX_BIN"
           echo "JADX_BIN=$JADX_BIN" >> "$GITHUB_ENV"
 
-      - name: Decompile plugin
+      - name: Decompile plugin with JADX
         shell: bash
         run: |
           set -euo pipefail
+          unzip -q inspection/input/DoraBash.cs3 -d inspection/dex
           set +e
           "$JADX_BIN" --show-bad-code --deobf \
-            -d inspection/decompiled inspection/input/DoraBash.cs3
+            -d inspection/decompiled inspection/dex/classes.dex
           JADX_STATUS=$?
           set -e
           echo "$JADX_STATUS" > inspection/jadx-exit-status.txt
-          if [ "$JADX_STATUS" -gt 3 ]; then
-            echo "JADX failed before producing usable output (exit $JADX_STATUS)"
-            exit "$JADX_STATUS"
-          fi
           find inspection/decompiled -type f | sort > inspection/decompiled-files.txt
           grep -RniE 'donat|verify you are human|data-embed|filemoon|streamwish|waaw|abyss|byse|vtbe' \
             inspection/decompiled > inspection/feature-hits.txt || true
+
+      - name: Decompile coroutine methods with CFR
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 \
+            https://github.com/pxb1988/dex2jar/releases/download/v2.4/dex-tools-v2.4.zip \
+            --output /tmp/dex2jar.zip
+          unzip -q /tmp/dex2jar.zip -d /tmp/dex2jar
+          D2J="$(find /tmp/dex2jar -name d2j-dex2jar.sh -print -quit)"
+          chmod +x "$D2J"
+          "$D2J" inspection/dex/classes.dex -o /tmp/dorabash.jar
+          curl --fail --location --retry 3 \
+            https://repo.maven.apache.org/maven2/org/benf/cfr/0.152/cfr-0.152.jar \
+            --output /tmp/cfr.jar
+          mkdir -p inspection/cfr
+          java -jar /tmp/cfr.jar /tmp/dorabash.jar --outputdir inspection/cfr --silent true
+          grep -RniE 'class (Abyass|ByseSX)|getUrl\(' \
+            inspection/cfr/com/DoraBash inspection/cfr/com/phisher98/extractors/hosts \
+            > inspection/cfr-feature-hits.txt || true
 
       - name: Upload decompiled source
         uses: actions/upload-artifact@v4
