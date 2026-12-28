@@ -1,0 +1,84 @@
+02:59:53  No links for doraemon-season-09-episode-23: Multi-Langdub: its handler found nothing; Abyss [Hindi]dub: its handler found nothing
+02:59:52  Abyss extractor failed: SocketTimeoutException timeout
+02:59:43  Byse extractor failed: JsonParseException Unexpected character ('<' (code 60)): expected a valid value (JSON String, Number, Array, Object or token 'null', 'true' or 'false')
+ at [Source: (String)"<html>
+<head><title>403 Forbidden</title></head>
+<body>
+<center><h1>403 Forbidden</h1></center>
+<hr><center>nginx/1.20.1</center>
+<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092" integrity="sha512-UKNk8GbxkABxKcXYuLkO16EleLGUkcvJWtpSNmExE0Too3ZaFAxTscNWEc1OdAv5/BikHawapSCaiD2XCmp+Bw==" data-cf-beacon='{"version":"2024.11.0","token":"8d34ec5e555a4307bcaf5c0f7e415768","r":1,"spa":2}' crossorigin="anonymous"></script"[truncated 422 chars]; line: 1, column: 2]
+02:59:32  No links for doraemon-specials-1979-2005-episode-71: Multi-Langdub: its handler found nothing; Abyss [Hindi]dub: its handler found nothing
+02:59:32  Abyss extractor failed: SocketTimeoutException timeout
+02:59:22  Byse extractor failed: JsonParseException Unexpected character ('<' (code 60)): expected a valid value (JSON String, Number, Array, Object or token 'null', 'true' or 'false')
+ at [Source: (String)"<html>
+<head><title>403 Forbidden</title></head>
+<body>
+<center><h1>403 Forbidden</h1></center>
+<hr><center>nginx/1.20.1</center>
+<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092" integrity="sha512-UKNk8GbxkABxKcXYuLkO16EleLGUkcvJWtpSNmExE0Too3ZaFAxTscNWEc1OdAv5/BikHawapSCaiD2XCmp+Bw==" data-cf-beacon='{"version":"2024.11.0","token":"8d34ec5e555a4307bcaf5c0f7e415768","r":1,"spa":2}' crossorigin="anonymous"></script"[truncated 422 chars]; line: 1, column: 2]
+02:58:53  Abyss extractor failed: SocketTimeoutException timeout
+02:58:43  Byse extractor failed: JsonParseException Unexpected character ('<' (code 60)): expected a valid value (JSON String, Number, Array, Object or token 'null', 'true' or 'false')
+ at [Source: (String)"<html>
+<head><title>403 Forbidden</title></head>
+<body>
+<center><h1>403 Forbidden</h1></center>
+<hr><center>nginx/1.20.1</center>
+<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092" integrity="sha512-UKNk8GbxkABxKcXYuLkO16EleLGUkcvJWtpSNmExE0Too3ZaFAxTscNWEc1OdAv5/BikHawapSCaiD2XCmp+Bw==" data-cf-beacon='{"version":"2024.11.0","token":"8d34ec5e555a4307bcaf5c0f7e415768","r":1,"spa":2}' crossorigin="anonymous"></script"[truncated 422 chars]; line: 1, column: 2]
+02:58:32  Cloudflare check passed in 6s
+02:58:25  Cloudflare check started
+02:58:11  Cloudflare check ended: Cloudflare check was cancelled.
+02:57:54  Cloudflare check started
+02:57:43  Cloudflare check passed in 1s
+02:57:42  Put back the Cloudflare cookie another extension had removed
+02:57:42  Cloudflare check started
+02:57:28  No links for doraemon-season-22-episode-37: Multi-Langdub: its handler found nothing; Abyss [Hindi]dub: its handler found nothing
+02:57:17  Abyss extractor failed: SocketTimeoutException timeout
+02:57:07  Byse extractor failed: JsonParseException Unexpected character ('<' (code 60)): expected a valid value (JSON String, Number, Array, Object or token 'null', 'true' or 'false')
+ at [Source: (String)"<html>
+<head><title>403 Forbidden</title></head>
+<body>
+<center><h1>403 Forbidden</h1></center>
+<hr><center>nginx/1.20.1</center>
+<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092" integrity="sha512-UKNk8GbxkABxKcXYuLkO16EleLGUkcvJWtpSNmExE0Too3ZaFAxTscNWEc1OdAv5/BikHawapSCaiD2XCmp+Bw==" data-cf-beacon='{"version":"2024.11.0","token":"8d34ec5e555a4307bcaf5c0f7e415768","r":1,"spa":2}' crossorigin="anonymous"></script"[truncated 422 chars]; line: 1, column: 2]
+02:56:47  Cloudflare check passed in 0s
+02:56:46  Cloudflare check started
+02:56:43  Cloudflare check passed in 28s
+02:56:15  Cloudflare check started
+02:49:57  Cloudflare check passed in 1s
+02:49:56  Put back the Cloudflare cookie another extension had removed
+02:49:55  Cloudflare check started
+02:44:44  Byse extractor failed: JsonParseException Unexpected character ('<' (code 60)): expected a valid value (JSON String, Number, Array, Object or token 'null', 'true' or 'false')
+ at [Source: (String)"<html>
+<head><title>403 Forbidden</title></head>
+<body>
+<center><h1>403 Forbidden</h1></center>
+<hr><center>nginx/1.20.1</center>
+<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092" integrity="sha512-UKNk8GbxkABxKcXYuLkO16EleLGUkcvJWtpSNmExE0Too3ZaFAxTscNWEc1OdAv5/BikHawapSCaiD2XCmp+Bw==" data-cf-beacon='{"version":"2024.11.0","token":"8d34ec5e555a4307bcaf5c0f7e415768","r":1,"spa":2}' crossorigin="anonymous"></script"[truncated 422 chars]; line: 1, column: 2]
+02:43:55  No links for doraemon-specials-1979-2005-episode-71: Multi-Langdub: its handler found nothing; Abyss [Hindi]dub: its handler found nothing
+02:43:55  Abyss extractor failed: SocketTimeoutException timeout
+02:43:45  Byse extractor failed: JsonParseException Unexpected character ('<' (code 60)): expected a valid value (JSON String, Number, Array, Object or token 'null', 'true' or 'false')
+ at [Source: (String)"<html>
+<head><title>403 Forbidden</title></head>
+<body>
+<center><h1>403 Forbidden</h1></center>
+<hr><center>nginx/1.20.1</center>
+<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092" integrity="sha512-UKNk8GbxkABxKcXYuLkO16EleLGUkcvJWtpSNmExE0Too3ZaFAxTscNWEc1OdAv5/BikHawapSCaiD2XCmp+Bw==" data-cf-beacon='{"version":"2024.11.0","token":"8d34ec5e555a4307bcaf5c0f7e415768","r":1,"spa":2}' crossorigin="anonymous"></script"[truncated 422 chars]; line: 1, column: 2]
+02:43:35  No links for doraemon-season-09-episode-23: Multi-Langdub: its handler found nothing; Abyss [Hindi]dub: its handler found nothing
+02:43:34  Abyss extractor failed: SocketTimeoutException timeout
+02:43:24  Byse extractor failed: JsonParseException Unexpected character ('<' (code 60)): expected a valid value (JSON String, Number, Array, Object or token 'null', 'true' or 'false')
+ at [Source: (String)"<html>
+<head><title>403 Forbidden</title></head>
+<body>
+<center><h1>403 Forbidden</h1></center>
+<hr><center>nginx/1.20.1</center>
+<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092" integrity="sha512-UKNk8GbxkABxKcXYuLkO16EleLGUkcvJWtpSNmExE0Too3ZaFAxTscNWEc1OdAv5/BikHawapSCaiD2XCmp+Bw==" data-cf-beacon='{"version":"2024.11.0","token":"8d34ec5e555a4307bcaf5c0f7e415768","r":1,"spa":2}' crossorigin="anonymous"></script"[truncated 422 chars]; line: 1, column: 2]
+02:42:47  Abyss extractor failed: SocketTimeoutException timeout
+02:42:37  Byse extractor failed: JsonParseException Unexpected character ('<' (code 60)): expected a valid value (JSON String, Number, Array, Object or token 'null', 'true' or 'false')
+ at [Source: (String)"<html>
+<head><title>403 Forbidden</title></head>
+<body>
+<center><h1>403 Forbidden</h1></center>
+<hr><center>nginx/1.20.1</center>
+<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092" integrity="sha512-UKNk8GbxkABxKcXYuLkO16EleLGUkcvJWtpSNmExE0Too3ZaFAxTscNWEc1OdAv5/BikHawapSCaiD2XCmp+Bw==" data-cf-beacon='{"version":"2024.11.0","token":"8d34ec5e555a4307bcaf5c0f7e415768","r":1,"spa":2}' crossorigin="anonymous"></script"[truncated 422 chars]; line: 1, column: 2]
+02:42:29  Cloudflare check passed in 7s
+02:42:22  Cloudflare check started
