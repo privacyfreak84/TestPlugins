@@ -80,6 +80,10 @@ object DoraStreamSettings {
                 CloudflareSession.alwaysUseSitePlayer = !CloudflareSession.alwaysUseSitePlayer
                 show(activity, site)
             },
+            "Byse manual verification: ${if (CloudflareSession.manualBysePlayer) "use Byse's web player" else "automatic extractor"}" to {
+                CloudflareSession.manualBysePlayer = !CloudflareSession.manualBysePlayer
+                show(activity, site)
+            },
             "Delete saved pages (fetch everything again)" to { clearPages(activity) },
             "Clear Cloudflare cookies" to { clearCookies(activity, site) },
             "Recent activity (what failed and why)" to { showActivity(activity) },
