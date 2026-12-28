@@ -175,19 +175,45 @@ class DoraStream : MainAPI() {
         val title = document.selectFirst(".anime-data h4 a")?.attr("title")
             ?: document.selectFirst("h1")?.text().orEmpty()
 
+        // Episodes remain sourced from the watch page's complete inline list.
+        val episodeElements = document.select(".episode-list-item")
+        val detailsSelector =
+            "div.flex.flex-wrap.justify-center.lg\\:justify-start.gap-1.lg\\:gap-2.mb-4.text-sm.font-semibold span"
+        val seriesUrl = document.selectFirst(".anime-data h4 a")?.attr("href")
+            ?.takeIf { it.isNotBlank() }?.let(::fixUrl)
+        // The live watch page omits title metadata and episode artwork. Reuse its parent
+        // series page for both, and cache that page through SavedPages.
+        val needsSeriesPage = episodeElements.any { it.selectFirst("img") == null } ||
+            document.select(detailsSelector).isEmpty()
+        val seriesDocument = if (needsSeriesPage && seriesUrl != null) {
+            loadSeriesDocument(seriesUrl)
+        } else {
+            null
+        }
+        val detailsDocument = seriesDocument ?: document
+
         val poster = document.selectFirst(".anime-featured img")?.extractImageUrl()
+            ?: document.selectFirst("div.relative img")?.extractImageUrl()
+            ?: detailsDocument.selectFirst("div.relative img")?.extractImageUrl()
+            ?: detailsDocument.selectFirst("meta[property=og:image]")?.attr("content")?.let(::finishImageUrl)
         val synopsis = document.selectFirst(".anime-synopsis p")?.text()?.trim()
         val tags = document.select(".anime-metadata span").map { it.text().trim() }
             .filter { it.isNotBlank() }
         val rating = document.selectFirst(".anime-score-counts span:eq(1)")?.text()?.trim()
 
-        // Episodes are listed directly in the page HTML now - no AJAX call
-        // needed (the site used to paginate this via an admin-ajax.php
-        // endpoint; that endpoint and its container no longer exist on the
-        // current layout, confirmed against a live page with 15 episodes
-        // all present in one shot).
-        val episodeElements = document.select(".episode-list-item")
+        val backgroundStyle = detailsDocument.selectFirst("main div.absolute")?.attr("style")
+            ?.takeIf { it.isNotBlank() }
+            ?: document.selectFirst("#episode-page-detail .bg-cover")?.attr("style")
+        val backgroundPoster = detailsDocument.selectFirst("main div.absolute img")?.extractImageUrl()
+            ?: backgroundStyle?.let(::cssBackgroundUrl)?.let(::finishImageUrl)
+            ?: detailsDocument.selectFirst("meta[property=og:image]")?.attr("content")?.let(::finishImageUrl)
+        val originalDetails = detailsDocument.select(detailsSelector)
+        val year = originalDetails.getOrNull(3)?.text()?.trim()?.toIntOrNull()
+        val contentRating = originalDetails.getOrNull(6)?.text()?.trim()?.takeIf { it.isNotBlank() }
+        val duration = parseDurationMinutes(originalDetails.getOrNull(7)?.text())
+
         val headers = posterHeaders(mainUrl)
+        val episodePosters = seriesDocument?.let(::extractEpisodePosters).orEmpty()
 
         if (episodeElements.isEmpty()) {
             // No episode list => movie / special / short movie, the watch
@@ -195,6 +221,10 @@ class DoraStream : MainAPI() {
             return newMovieLoadResponse(title, url, TvType.AnimeMovie, url) {
                 posterUrl = poster
                 posterHeaders = headers
+                backgroundPosterUrl = backgroundPoster
+                this.year = year
+                this.duration = duration
+                this.contentRating = contentRating
                 plot = synopsis
                 this.tags = tags
                 rating?.toDoubleOrNull()?.let { score = Score.from10(it) }
@@ -209,20 +239,63 @@ class DoraStream : MainAPI() {
                 ?: ep.selectFirst(".episode-list-item-number")?.text()?.trim()?.toIntOrNull()
             val epTitle = ep.selectFirst(".episode-list-item-title")?.text()?.trim()
 
+            val episodePoster = ep.selectFirst("img")?.extractImageUrl()
+                ?: episodePosters[epUrl]
+                ?: ep.attr("data-thumbnail").takeIf { it.isNotBlank() }?.let(::finishImageUrl)
+
             newEpisode(epUrl) {
                 this.episode = epNum
                 this.name = epTitle?.ifBlank { null }
+                this.posterUrl = episodePoster
             }
         }
 
         return newAnimeLoadResponse(title, url, TvType.Anime) {
             posterUrl = poster
             posterHeaders = headers
+            backgroundPosterUrl = backgroundPoster
+            this.year = year
+            this.duration = duration
+            this.contentRating = contentRating
             plot = synopsis
             this.tags = tags
             rating?.toDoubleOrNull()?.let { score = Score.from10(it) }
             addEpisodes(DubStatus.Subbed, episodes)
         }
+    }
+
+    /** Gets the parent series page for artwork and metadata, using the existing page cache. */
+    private suspend fun loadSeriesDocument(seriesUrl: String): Document? = try {
+        getDocument(seriesUrl, LIST_FRESH_MS)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        ActivityLog.add("Could not load parent series details: ${e.javaClass.simpleName}")
+        null
+    }
+
+    private fun extractEpisodePosters(seriesDocument: Document): Map<String, String> {
+        val cards = seriesDocument.select("#episodeGrid a[href*='/watch/']")
+            .ifEmpty { seriesDocument.select("#seasonContent a[href*='/watch/']") }
+        return cards.mapNotNull { card ->
+            val episodeUrl = fixUrl(card.attr("href"))
+            val poster = card.selectFirst("img")?.extractImageUrl()
+            if (episodeUrl.isBlank() || poster.isNullOrBlank()) null else episodeUrl to poster
+        }.toMap()
+    }
+
+    private fun cssBackgroundUrl(style: String): String? =
+        Regex("""url\(['"]?([^)'""]+)['"]?\)""").find(style)?.groupValues?.get(1)
+
+    /** Converts the site's 25M or 1H 20M labels into CloudStream's minute count. */
+    private fun parseDurationMinutes(value: String?): Int? {
+        if (value.isNullOrBlank()) return null
+        val hours = Regex("""(\d+)\s*h""", RegexOption.IGNORE_CASE)
+            .find(value)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        val minutes = Regex("""(\d+)\s*m""", RegexOption.IGNORE_CASE)
+            .find(value)?.groupValues?.get(1)?.toIntOrNull()
+        if (hours > 0 || minutes != null) return hours * 60 + (minutes ?: 0)
+        return Regex("""\d+""").find(value)?.value?.toIntOrNull()
     }
 
     override suspend fun loadLinks(

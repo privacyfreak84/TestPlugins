@@ -91,7 +91,8 @@ object SavedPages {
     }
 
     /** Error pages and empty lists must not stick around. */
-    private fun isWorthSaving(body: String) = "anime-card" in body || "data-embed-id" in body
+    private fun isWorthSaving(body: String) =
+        "anime-card" in body || "data-embed-id" in body || "id=\"seasonContent\"" in body
 
     private suspend fun read(url: String): Saved? = withContext(Dispatchers.IO) {
         val file = fileFor(url)?.takeIf { it.exists() } ?: return@withContext null
