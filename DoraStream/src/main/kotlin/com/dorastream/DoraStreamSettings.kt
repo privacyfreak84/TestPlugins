@@ -2,6 +2,8 @@ package com.dorastream
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
@@ -13,6 +15,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Byse puts every dub in one stream, and opening the player's track switcher to choose one freezes
@@ -124,11 +127,38 @@ object DoraStreamSettings {
     }
 
     private fun showActivity(activity: Activity) {
+        val entries = ActivityLog.read()
+        val content = entries.joinToString("\n").ifEmpty { "Nothing yet." }
         AlertDialog.Builder(activity)
             .setTitle("Recent activity, newest first")
-            .setMessage(ActivityLog.read().joinToString("\n").ifEmpty { "Nothing yet." })
-            .setPositiveButton("Close", null)
+            .setMessage(content)
+            .setPositiveButton("Copy all") { _, _ -> copyActivity(activity, content, entries.size) }
+            .setNeutralButton("Save to device") { _, _ -> saveActivity(activity, content) }
+            .setNegativeButton("Close", null)
             .show()
+    }
+
+    private fun copyActivity(activity: Activity, content: String, lineCount: Int) {
+        val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("DoraStream activity log", content))
+        toast(activity, "Copied $lineCount activity lines")
+    }
+
+    private fun saveActivity(activity: Activity, content: String) {
+        toast(activity, "Saving activity log…")
+        val appContext = activity.applicationContext
+        scope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) { ActivityLog.saveToDevice(appContext, content) }
+            }
+            toast(
+                activity,
+                result.fold(
+                    onSuccess = { "Activity log saved to $it" },
+                    onFailure = { "Could not save activity log: ${it.message ?: "unknown error"}" },
+                ),
+            )
+        }
     }
 
     private fun clearPages(activity: Activity) {
