@@ -54,3 +54,13 @@ private fun toAddress(value: String): String? {
 
 private fun decode(value: String): String? =
     runCatching { String(Base64.decode(value, Base64.DEFAULT), Charsets.UTF_8) }.getOrNull()
+
+/** True for an episode or movie page that arrived whole, including one with no servers yet. */
+fun isWatchPage(document: Document): Boolean =
+    document.selectFirst(".anime-data h4 a, [data-embed-id], .episode-list-item") != null
+
+/** What arrived, short enough for [ActivityLog]. */
+fun describePage(document: Document): String {
+    val text = document.title().ifBlank { document.text() }.take(60)
+    return "${document.html().length} characters, \"$text\""
+}

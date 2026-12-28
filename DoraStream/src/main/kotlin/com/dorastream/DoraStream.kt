@@ -52,6 +52,21 @@ class DoraStream : MainAPI() {
         return Jsoup.parse(SavedPages.load(url, checkUrl, freshMs), url)
     }
 
+    /**
+     * An episode or movie page, checked to really be one. A page cut short, or something else sent
+     * in its place, is fetched once more through the WebView and otherwise reported as an error,
+     * so the app offers a retry instead of showing (and remembering) an empty movie.
+     */
+    private suspend fun getWatchPage(url: String, freshMs: Long): Document {
+        val first = getDocument(url, freshMs)
+        if (isWatchPage(first)) return first
+        ActivityLog.add("Not an episode page (${describePage(first)}), trying the WebView")
+        val second = Jsoup.parse(CloudflareHttp.load(url, checkUrl = checkUrl, direct = false), url)
+        if (isWatchPage(second)) return second
+        ActivityLog.add("Still not an episode page (${describePage(second)})")
+        throw ErrorLoadingException("The site didn't send this page properly. Try again in a moment.")
+    }
+
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         val url = if (page <= 1) {
             "$mainUrl/${request.data}"
@@ -155,7 +170,7 @@ class DoraStream : MainAPI() {
     }
 
     override suspend fun load(url: String): LoadResponse {
-        val document = getDocument(url, LIST_FRESH_MS)
+        val document = getWatchPage(url, LIST_FRESH_MS)
 
         val title = document.selectFirst(".anime-data h4 a")?.attr("title")
             ?: document.selectFirst("h1")?.text().orEmpty()
@@ -226,7 +241,7 @@ class DoraStream : MainAPI() {
             return true
         }
 
-        val document = getDocument(data, LINKS_FRESH_MS)
+        val document = getWatchPage(data, LINKS_FRESH_MS)
         prefetchNextEpisodes(document, data)
         val servers = parseServers(document)
         var results = resolveAll(servers, data, subtitleCallback, callback)

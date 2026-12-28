@@ -22,6 +22,11 @@ class CfResponse(val code: Int, val body: String, private val mitigated: String)
             return CHALLENGE_MARKS.any { it in head }
         }
 
+    /** Turned away, with or without a check to pass. The WebView may still be let in. */
+    val isRefused: Boolean get() = isChallenge || code == 403 || code == 429 || code == 503
+
+    val isPage: Boolean get() = code in 200..299 && !isChallenge
+
     private companion object {
         val CHALLENGE_MARKS = listOf(
             "<title>just a moment", "_cf_chl_opt", "id=\"challenge-form\"",
@@ -77,25 +82,32 @@ object CloudflareHttp {
     /**
      * @param checkUrl the page to run the check on. Passing it covers the whole site, so this can
      * be a plain list instead of an episode page with a video player in it.
-     * @throws ErrorLoadingException if the check isn't passed. Never asks for more than one.
+     * @param direct false to go straight to the WebView, when the direct answer was no use.
+     * @throws ErrorLoadingException if the check isn't passed, never asking for more than one, or
+     * if the site answers with an error instead of a page.
      */
-    suspend fun load(url: String, form: Map<String, String>? = null, checkUrl: String): String {
-        if (!CloudflareSession.directRefused) {
-            val direct = loadDirect(url, form)
-            if (!direct.isChallenge) return direct.body
+    suspend fun load(
+        url: String,
+        form: Map<String, String>? = null,
+        checkUrl: String,
+        direct: Boolean = true,
+    ): String {
+        if (direct && !CloudflareSession.directRefused) {
+            val answer = loadDirect(url, form)
+            if (!answer.isRefused) return pageOrError(url, answer)
         }
 
         while (true) {
             val justChecked = CloudflareSolver.ensureReady(checkUrl)
-            if (!CloudflareSession.directRefused) {
-                val direct = loadDirect(url, form)
-                if (!direct.isChallenge) return direct.body
+            if (direct && !CloudflareSession.directRefused) {
+                val answer = loadDirect(url, form)
+                if (!answer.isRefused) return pageOrError(url, answer)
                 ActivityLog.add("Cloudflare refuses the app itself, so pages now load through the WebView")
                 CloudflareSession.directRefused = true
             }
             val viaPage = CloudflareSolver.request(url, form?.let(::encodeForm))
             if (viaPage?.code == 0) throw ErrorLoadingException("Couldn't reach the site. Check the connection.")
-            if (viaPage != null && !viaPage.isChallenge) return viaPage.body
+            if (viaPage != null && !viaPage.isChallenge) return pageOrError(url, viaPage)
 
             val reason = if (viaPage == null) "the page stopped answering" else "Cloudflare asked again"
             ActivityLog.add("Could not load ${url.substringAfter("//").substringAfter("/")}: $reason")
@@ -105,10 +117,17 @@ object CloudflareHttp {
         }
     }
 
+    /** An error page must never pass for the real thing: it would show up as an empty movie. */
+    private fun pageOrError(url: String, answer: CfResponse): String {
+        if (answer.isPage) return answer.body
+        ActivityLog.add("Error ${answer.code} for ${url.substringAfter("//").substringAfter("/")}")
+        throw ErrorLoadingException("The site answered with error ${answer.code}. Try again in a moment.")
+    }
+
     /** If the site is blocking us, gets a check under way before anyone needs it. */
     suspend fun prepare(checkUrl: String) {
         val blocked = CloudflareSession.directRefused || try {
-            loadDirect(checkUrl, null).isChallenge
+            loadDirect(checkUrl, null).isRefused
         } catch (_: IOException) {
             false
         }
@@ -119,7 +138,7 @@ object CloudflareHttp {
     suspend fun loadWithoutCheck(url: String): String? = withTimeoutOrNull(QUICK_TIMEOUT_MS) {
         try {
             val response = if (CloudflareSession.directRefused) CloudflareSolver.request(url, null) else loadDirect(url, null)
-            response?.takeIf { it.code in 200..299 && !it.isChallenge }?.body
+            response?.takeIf { it.isPage }?.body
         } catch (_: IOException) {
             null
         }
