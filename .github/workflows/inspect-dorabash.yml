@@ -40,13 +40,20 @@ jobs:
             https://github.com/skylot/jadx/releases/download/v1.5.7/jadx-1.5.7.zip \
             --output /tmp/jadx.zip
           unzip -q /tmp/jadx.zip -d /tmp/jadx
-          chmod +x /tmp/jadx/jadx-1.5.7/bin/jadx
+          JADX_BIN="$(find /tmp/jadx -type f -path '*/bin/jadx' -print -quit)"
+          if [ -z "$JADX_BIN" ]; then
+            echo "Could not locate JADX launcher:"
+            find /tmp/jadx -maxdepth 4 -type f | head -80
+            exit 1
+          fi
+          chmod +x "$JADX_BIN"
+          echo "JADX_BIN=$JADX_BIN" >> "$GITHUB_ENV"
 
       - name: Decompile plugin
         shell: bash
         run: |
           set -euo pipefail
-          /tmp/jadx/jadx-1.5.7/bin/jadx --show-bad-code --deobf \
+          "$JADX_BIN" --show-bad-code --deobf \
             -d inspection/decompiled inspection/input/DoraBash.cs3
           find inspection/decompiled -type f | sort > inspection/decompiled-files.txt
           grep -RniE 'donat|verify you are human|data-embed|filemoon|streamwish|waaw|abyss|byse|vtbe' \
