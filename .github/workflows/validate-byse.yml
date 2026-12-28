@@ -1,0 +1,23 @@
+name: Validate Byse protocol correction
+
+on:
+  push:
+    branches:
+      - fix/byse-original-protocol
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build DoraStream
+        run: |
+          chmod +x ./gradlew
+          ./gradlew :DoraStream:make --stacktrace
