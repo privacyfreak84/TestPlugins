@@ -116,14 +116,15 @@ open class ByseSX : ExtractorApi() {
                 headers,
             )
             val token = attest.path("token").asText()
-            if (token.isBlank()) throw IllegalStateException("Byse did not attest this client")
-
-            fingerprint = mapOf(
-                "token" to token,
-                "viewer_id" to attest.path("viewer_id").asText(),
-                "device_id" to attest.path("device_id").asText(),
-                "confidence" to attest.path("confidence").asDouble(1.0),
-            )
+            // DoraBash keeps the local fingerprint if the optional attestation response is incomplete.
+            if (token.isNotBlank()) {
+                fingerprint = mapOf(
+                    "token" to token,
+                    "viewer_id" to attest.path("viewer_id").asText(),
+                    "device_id" to attest.path("device_id").asText(),
+                    "confidence" to attest.path("confidence").asDouble(1.0),
+                )
+            }
         }
 
         val captcha = postJson(
