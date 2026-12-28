@@ -51,8 +51,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          set +e
           "$JADX_BIN" --show-bad-code --deobf \
             -d inspection/decompiled inspection/input/DoraBash.cs3
+          JADX_STATUS=$?
+          set -e
+          echo "$JADX_STATUS" > inspection/jadx-exit-status.txt
+          if [ "$JADX_STATUS" -gt 3 ]; then
+            echo "JADX failed before producing usable output (exit $JADX_STATUS)"
+            exit "$JADX_STATUS"
+          fi
           find inspection/decompiled -type f | sort > inspection/decompiled-files.txt
           grep -RniE 'donat|verify you are human|data-embed|filemoon|streamwish|waaw|abyss|byse|vtbe' \
             inspection/decompiled > inspection/feature-hits.txt || true
