@@ -202,6 +202,7 @@ class DoraStream : MainAPI() {
         val rating = document.selectFirst(".anime-score-counts span:eq(1)")?.text()?.trim()
 
         val backgroundStyle = detailsDocument.selectFirst("main div.absolute")?.attr("style")
+            ?.takeIf { it.isNotBlank() }
             ?: document.selectFirst("#episode-page-detail .bg-cover")?.attr("style")
         val backgroundPoster = detailsDocument.selectFirst("main div.absolute img")?.extractImageUrl()
             ?: backgroundStyle?.let(::cssBackgroundUrl)?.let(::finishImageUrl)
@@ -284,17 +285,17 @@ class DoraStream : MainAPI() {
     }
 
     private fun cssBackgroundUrl(style: String): String? =
-        Regex("""url\\(['"]?([^)'""]+)['"]?\\)""").find(style)?.groupValues?.get(1)
+        Regex("""url\(['"]?([^)'""]+)['"]?\)""").find(style)?.groupValues?.get(1)
 
     /** Converts the site's 25M or 1H 20M labels into CloudStream's minute count. */
     private fun parseDurationMinutes(value: String?): Int? {
         if (value.isNullOrBlank()) return null
-        val hours = Regex("""(\\d+)\\s*h""", RegexOption.IGNORE_CASE)
+        val hours = Regex("""(\d+)\s*h""", RegexOption.IGNORE_CASE)
             .find(value)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        val minutes = Regex("""(\\d+)\\s*m""", RegexOption.IGNORE_CASE)
+        val minutes = Regex("""(\d+)\s*m""", RegexOption.IGNORE_CASE)
             .find(value)?.groupValues?.get(1)?.toIntOrNull()
         if (hours > 0 || minutes != null) return hours * 60 + (minutes ?: 0)
-        return Regex("""\\d+""").find(value)?.value?.toIntOrNull()
+        return Regex("""\d+""").find(value)?.value?.toIntOrNull()
     }
 
     override suspend fun loadLinks(
