@@ -5,9 +5,12 @@ import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.loadExtractor
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 
 class DoraStream : MainAPI() {
@@ -26,15 +29,18 @@ class DoraStream : MainAPI() {
         "anime-type/short-movie/" to "Short Movies",
     )
 
-    // dorabash.in sits behind Cloudflare with an interactive challenge, so
-    // CloudflareKiller (headless WebView, can't click a checkbox) isn't
-    // enough. cfSafeGet() (see CloudflareBypassInterceptor.kt) handles the
-    // full flow: fast-path if not blocked, mutex-guarded solve-and-retry if
-    // blocked - so concurrent calls (e.g. all 4 home page tabs loading at
-    // once) share one dialog instead of each popping their own.
-    private suspend fun getDocument(url: String): org.jsoup.nodes.Document {
-        val response = cfSafeGet(url) { u -> app.get(u, interceptor = CloudflareBypassInterceptor) }
-        return response.document
+    // The app gives up on a request after two minutes by default. A Cloudflare check on an old TV
+    // can take longer than that, so ask for the most the app allows.
+    override val getMainPageTimeoutMs = REQUEST_TIMEOUT_MS
+    override val searchTimeoutMs = REQUEST_TIMEOUT_MS
+    override val loadTimeoutMs = REQUEST_TIMEOUT_MS
+    override val loadLinksTimeoutMs = REQUEST_TIMEOUT_MS
+
+    val checkUrl get() = "$mainUrl/anime-type/tv/"
+
+    private suspend fun getDocument(url: String, freshMs: Long): Document {
+        CloudflareSession.noteUse()
+        return Jsoup.parse(SavedPages.load(url, checkUrl, freshMs), url)
     }
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
@@ -44,8 +50,8 @@ class DoraStream : MainAPI() {
             "$mainUrl/${request.data}page/$page/"
         }
 
-        val document = getDocument(url)
-        val headers = cfHeaders(mainUrl)
+        val document = getDocument(url, LIST_FRESH_MS)
+        val headers = posterHeaders(mainUrl)
         val home = document.select("article.anime-card").mapNotNull { it.toSearchResult(headers) }
 
         return newHomePageResponse(
@@ -119,31 +125,28 @@ class DoraStream : MainAPI() {
     )
 
     override suspend fun search(query: String): List<SearchResponse> {
-        val ajaxUrl = "$mainUrl/wp-admin/admin-ajax.php"
-        val response = cfSafeGet(ajaxUrl) { u ->
-            app.post(
-                u,
-                data = mapOf("action" to "advanced_search", "s_keyword" to query),
-                interceptor = CloudflareBypassInterceptor,
-            )
-        }
+        val response = CloudflareHttp.load(
+            url = "$mainUrl/wp-admin/admin-ajax.php",
+            form = mapOf("action" to "advanced_search", "s_keyword" to query),
+            checkUrl = checkUrl,
+        )
 
         val parsed = runCatching {
-            ajaxMapper.readValue<AdvancedSearchAjaxResponse>(response.text)
+            ajaxMapper.readValue<AdvancedSearchAjaxResponse>(response)
         }.onFailure {
             android.util.Log.d("DoraStreamSearch", "parse EXCEPTION: ${it.javaClass.simpleName}: ${it.message}")
         }.getOrNull()
 
         val fragmentHtml = parsed?.takeIf { it.success == true }?.data?.html ?: return emptyList()
-        val headers = cfHeaders(mainUrl)
+        val headers = posterHeaders(mainUrl)
 
-        val cards = org.jsoup.Jsoup.parse(fragmentHtml, mainUrl).select("article.anime-card")
+        val cards = Jsoup.parse(fragmentHtml, mainUrl).select("article.anime-card")
 
         return cards.mapNotNull { it.toSearchResult(headers) }
     }
 
     override suspend fun load(url: String): LoadResponse {
-        val document = getDocument(url)
+        val document = getDocument(url, LIST_FRESH_MS)
 
         val title = document.selectFirst(".anime-data h4 a")?.attr("title")
             ?: document.selectFirst("h1")?.text().orEmpty()
@@ -160,7 +163,7 @@ class DoraStream : MainAPI() {
         // current layout, confirmed against a live page with 15 episodes
         // all present in one shot).
         val episodeElements = document.select(".episode-list-item")
-        val headers = cfHeaders(mainUrl)
+        val headers = posterHeaders(mainUrl)
 
         if (episodeElements.isEmpty()) {
             // No episode list => movie / special / short movie, the watch
@@ -204,7 +207,8 @@ class DoraStream : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val document = getDocument(data)
+        val document = getDocument(data, LINKS_FRESH_MS)
+        prefetchNextEpisodes(document, data)
 
         // Every server (sub + each dub language) is exposed as
         // data-embed-id="base64(label):base64(full iframe url)" on a <span>.
@@ -219,6 +223,7 @@ class DoraStream : MainAPI() {
         }
 
         if (entries.isEmpty()) return false
+        val foundLink = AtomicBoolean(false)
 
         // Resolving each server used to happen one at a time - if a title
         // has 5+ sub/dub servers, that's 5+ sequential embed-page fetches
@@ -229,22 +234,19 @@ class DoraStream : MainAPI() {
             entries.map { (label, embedUrl) ->
                 async {
                     loadExtractor(embedUrl, data, subtitleCallback) { link ->
-                        val warning = kotlinx.coroutines.runBlocking { codecWarningSuffix(link.url) }
-                        val effectiveUrl = kotlinx.coroutines.runBlocking {
-                            preferredAudioUrl(link) ?: link.url
-                        }
+                        val warning = kotlinx.coroutines.runBlocking { codecWarningSuffix(link) }
                         val suffix = buildString {
                             if (!label.isNullOrBlank()) append(" - $label")
                             append(warning)
                         }
-                        val renamed = if (suffix.isEmpty() && effectiveUrl == link.url) {
+                        val renamed = if (suffix.isEmpty()) {
                             link
                         } else {
                             @Suppress("DEPRECATION")
                             ExtractorLink(
                                 source = link.source,
                                 name = "${link.name}$suffix",
-                                url = effectiveUrl,
+                                url = link.url,
                                 referer = link.referer,
                                 quality = link.quality,
                                 headers = link.headers,
@@ -253,13 +255,23 @@ class DoraStream : MainAPI() {
                                 audioTracks = link.audioTracks
                             )
                         }
+                        foundLink.set(true)
                         callback(renamed)
                     }
                 }
             }.awaitAll()
         }
 
+        // The servers on a saved page may have been replaced since.
+        if (!foundLink.get()) SavedPages.expire(data, LINKS_FRESH_MS)
         return true
+    }
+
+    /** Has the next few episodes ready before they're wanted, while Cloudflare is still letting us in. */
+    private fun prefetchNextEpisodes(document: Document, current: String) {
+        val episodes = document.select(".episode-list-item").map { fixUrl(it.attr("href")) }
+        val position = episodes.indexOf(current)
+        if (position >= 0) SavedPages.prefetch(episodes.drop(position + 1).take(PREFETCH_EPISODES), LINKS_FRESH_MS)
     }
 
     /**
@@ -275,88 +287,25 @@ class DoraStream : MainAPI() {
      * inspected here since that would need parsing the file's binary
      * headers rather than reading a text manifest.
      */
-    private suspend fun codecWarningSuffix(url: String): String {
-        if (!url.contains(".m3u8", ignoreCase = true)) return ""
-        val manifest = runCatching { app.get(url).text }.getOrNull() ?: return ""
+    private suspend fun codecWarningSuffix(link: ExtractorLink): String {
+        if (!link.url.contains(".m3u8", ignoreCase = true)) return ""
+        val manifest = runCatching {
+            app.get(link.url, referer = link.referer.ifBlank { null }, headers = link.headers).text
+        }.getOrNull() ?: return ""
         val hasAv1 = manifest.contains("av01", ignoreCase = true)
         val hasH264 = manifest.contains("avc1", ignoreCase = true) ||
                 manifest.contains("h264", ignoreCase = true)
         return if (hasAv1 && !hasH264) " [AV1 - may not play on some TVs]" else ""
     }
 
-    private val languageLabels = mapOf("hi" to "Hindi", "ta" to "Tamil", "te" to "Telugu")
-
-    /**
-     * Byse bundles every dub into one HLS manifest as separate
-     * EXT-X-MEDIA audio renditions, rather than exposing one URL per
-     * language like every other server here. Standard HLS behavior
-     * (ExoPlayer included) is to auto-select whichever rendition has
-     * DEFAULT=YES on first playback - so if we fetch the manifest, move
-     * that flag to match the user's saved preference, and hand the
-     * player our rewritten copy instead of the original, the right
-     * language plays without the track switcher ever needing to open.
-     *
-     * NEEDS LIVE-DEVICE CONFIRMATION: this depends on Cloudstream's
-     * player accepting a data: URI as an ExtractorLink url. If it
-     * rejects it (falls back to nothing playing), the fallback is
-     * serving the rewritten manifest from a tiny local server instead -
-     * a bigger change, only worth building if this cheaper approach
-     * actually fails.
-     */
-    private suspend fun preferredAudioUrl(link: ExtractorLink): String? {
-        val langCode = DoraStreamBysePref.getPreferredLang()
-        if (langCode.isBlank()) return null
-        if (!link.source.equals("Byse", ignoreCase = true)) {
-            android.util.Log.d("DoraStreamByse", "source mismatch: '${link.source}' != Byse")
-            return null
-        }
-        if (!link.url.contains(".m3u8", ignoreCase = true)) {
-            android.util.Log.d("DoraStreamByse", "not m3u8: ${link.url}")
-            return null
-        }
-
-        val manifest = runCatching { app.get(link.url).text }.getOrNull() ?: return null
-        val audioLines = manifest.lines().filter { it.startsWith("#EXT-X-MEDIA:") && it.contains("TYPE=AUDIO") }
-        // TEMPORARY - remove once default-track selection is confirmed working.
-        android.util.Log.d("DoraStreamByse", "langCode=$langCode audioLines=$audioLines")
-        if (audioLines.isEmpty()) return null
-
-        val langLabel = languageLabels[langCode].orEmpty()
-        val rewritten = manifest.lines().joinToString("\n") { line ->
-            if (!line.startsWith("#EXT-X-MEDIA:") || !line.contains("TYPE=AUDIO")) {
-                return@joinToString line
-            }
-            // LANGUAGE match is prefix-based (LANGUAGE="hi-IN" should still
-            // match "hi"), NAME match is substring-based (NAME="Hindi
-            // (Dub)" should still match "Hindi") rather than requiring an
-            // exact quoted value - the first attempt required an exact
-            // match on both and that's the likely reason nothing matched.
-            val isPreferred = Regex("LANGUAGE=\"$langCode").containsMatchIn(line) ||
-                    (langLabel.isNotEmpty() && line.contains(langLabel, ignoreCase = true))
-            val flag = if (isPreferred) "DEFAULT=YES" else "DEFAULT=NO"
-            if (line.contains("DEFAULT=")) {
-                line.replace(Regex("DEFAULT=(YES|NO)"), flag)
-            } else {
-                "$line,$flag"
-            }
-        }
-        // TEMPORARY - remove once default-track selection is confirmed working.
-        android.util.Log.d("DoraStreamByse", "changed=${rewritten != manifest} rewrittenAudioLines=" +
-                rewritten.lines().filter { it.startsWith("#EXT-X-MEDIA:") && it.contains("TYPE=AUDIO") })
-
-        // No matching language found in this manifest - nothing to
-        // change, don't bother constructing a data URI for an identical
-        // rewrite.
-        if (rewritten == manifest) return null
-
-        val encoded = android.util.Base64.encodeToString(
-            rewritten.toByteArray(Charsets.UTF_8),
-            android.util.Base64.NO_WRAP,
-        )
-        return "data:application/vnd.apple.mpegurl;base64,$encoded"
-    }
-
     private fun decodeBase64(input: String): String {
         return String(android.util.Base64.decode(input, android.util.Base64.DEFAULT))
     }
-}// build trigger
+
+    private companion object {
+        const val REQUEST_TIMEOUT_MS = 480_000L
+        const val LIST_FRESH_MS = 3 * SavedPages.HOUR_MS
+        const val LINKS_FRESH_MS = 24 * SavedPages.HOUR_MS
+        const val PREFETCH_EPISODES = 5
+    }
+}
