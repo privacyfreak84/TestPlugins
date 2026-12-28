@@ -4,8 +4,6 @@ on:
   push:
     branches:
       - inspect-dorabash
-    paths:
-      - .github/workflows/inspect-dorabash.yml
 
 permissions:
   contents: read
