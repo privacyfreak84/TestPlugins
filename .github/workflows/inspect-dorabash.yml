@@ -1,0 +1,61 @@
+name: Inspect upstream DoraBash binary
+
+on:
+  push:
+    branches:
+      - inspect-dorabash
+    paths:
+      - .github/workflows/inspect-dorabash.yml
+
+permissions:
+  contents: read
+
+jobs:
+  decompile:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Download the exact upstream plugin
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p inspection/input
+          curl --fail --location --retry 3 \
+            https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/builds/DoraBash.cs3 \
+            --output inspection/input/DoraBash.cs3
+          sha256sum inspection/input/DoraBash.cs3 | tee inspection/binary-sha256.txt
+          file inspection/input/DoraBash.cs3 | tee inspection/file-type.txt
+          unzip -l inspection/input/DoraBash.cs3 > inspection/archive-list.txt
+
+      - name: Download JADX
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 \
+            https://github.com/skylot/jadx/releases/download/v1.5.7/jadx-1.5.7.zip \
+            --output /tmp/jadx.zip
+          unzip -q /tmp/jadx.zip -d /tmp/jadx
+          chmod +x /tmp/jadx/jadx-1.5.7/bin/jadx
+
+      - name: Decompile plugin
+        shell: bash
+        run: |
+          set -euo pipefail
+          /tmp/jadx/jadx-1.5.7/bin/jadx --show-bad-code --deobf \
+            -d inspection/decompiled inspection/input/DoraBash.cs3
+          find inspection/decompiled -type f | sort > inspection/decompiled-files.txt
+          grep -RniE 'donat|verify you are human|data-embed|filemoon|streamwish|waaw|abyss|byse|vtbe' \
+            inspection/decompiled > inspection/feature-hits.txt || true
+
+      - name: Upload decompiled source
+        uses: actions/upload-artifact@v4
+        with:
+          name: dorabash-decompiled
+          path: inspection/
+          if-no-files-found: error
+          retention-days: 2
