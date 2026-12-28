@@ -19,6 +19,9 @@ object CloudflareSession {
     private const val KEY_EARLY = "early_check"
     private const val KEY_LAST_USED = "last_used"
     private const val KEY_LAST_DURATION = "last_duration"
+    private const val KEY_NEEDED_PERSON = "needed_person"
+    private const val KEY_DIRECT_REFUSED = "direct_refused"
+    private const val DIRECT_RETRY_MS = 7 * 24 * 3_600_000L
     private const val RECENT_MS = 3 * 24 * 3_600_000L
 
     private val COOKIE_NAMES = listOf("cf_clearance", "__cf_bm", "_cfuvid", "__cflb", "__cfruid")
@@ -54,6 +57,23 @@ object CloudflareSession {
             prefs?.edit()?.putLong(KEY_LAST_DURATION, value)?.apply()
         }
 
+    /** Whether someone had to tap something in the last passed check. */
+    var neededPerson: Boolean
+        get() = prefs?.getBoolean(KEY_NEEDED_PERSON, true) ?: true
+        set(value) {
+            prefs?.edit()?.putBoolean(KEY_NEEDED_PERSON, value)?.apply()
+        }
+
+    /**
+     * True when Cloudflare lets the WebView in but refuses the app's own requests with the same
+     * cookies. Remembered, because finding out again costs another check.
+     */
+    var directRefused: Boolean
+        get() = System.currentTimeMillis() - (prefs?.getLong(KEY_DIRECT_REFUSED, 0L) ?: 0L) < DIRECT_RETRY_MS
+        set(value) {
+            prefs?.edit()?.putLong(KEY_DIRECT_REFUSED, if (value) System.currentTimeMillis() else 0L)?.apply()
+        }
+
     val usedRecently: Boolean
         get() = System.currentTimeMillis() - (prefs?.getLong(KEY_LAST_USED, 0L) ?: 0L) < RECENT_MS
 
@@ -75,6 +95,22 @@ object CloudflareSession {
         cookies = newCookies
         userAgent = newUserAgent
         prefs?.edit()?.putString(KEY_COOKIES, newCookies)?.putString(KEY_UA, newUserAgent)?.apply()
+    }
+
+    /**
+     * Puts the clearance cookie back if it is gone from the WebView. All extensions share one cookie
+     * store: the app's own Cloudflare helper empties it completely, and DoraBash deletes this site's
+     * cookies, so without this every use of another extension would cost us a new check.
+     */
+    fun restoreToWebView(siteUrl: String) {
+        runCatching {
+            val manager = CookieManager.getInstance()
+            if ("cf_clearance=" in manager.getCookie(siteUrl).orEmpty()) return
+            val saved = cookies.split(";").map { it.trim() }.firstOrNull { it.startsWith("cf_clearance=") } ?: return
+            manager.setCookie(siteUrl, "$saved; Domain=.${hostOf(siteUrl)}; Path=/; Secure; HttpOnly; Max-Age=31536000")
+            manager.flush()
+            ActivityLog.add("Put back the Cloudflare cookie another extension had removed")
+        }
     }
 
     /** Forgets the session here and in the WebView, so the next check starts clean. */

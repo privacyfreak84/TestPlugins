@@ -1,10 +1,13 @@
 package com.dorastream
 
 import android.app.Activity
+import android.content.ComponentCallbacks2
+import android.content.res.Configuration
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.widget.Toast
 import com.lagradost.cloudstream3.CommonActivity
 import com.lagradost.cloudstream3.ErrorLoadingException
 import kotlinx.coroutines.CoroutineScope
@@ -30,8 +33,11 @@ object CloudflareSolver {
     /** Once the check is clearly slow, looking less often leaves the device more time to finish it. */
     private const val SLOW_POLL_MS = 1_500L
 
-    /** Longest the person waits with nothing on screen. */
+    /** How long a check stays hidden before its window opens. */
     private const val HIDDEN_MS = 6_000L
+
+    /** The same, where the last check passed without anyone's help and so needs no window. */
+    private const val HIDDEN_LONG_MS = 120_000L
 
     /**
      * An old TV can need three minutes just to get as far as showing the checkbox. Closing before
@@ -45,8 +51,11 @@ object CloudflareSolver {
     /** After a cancelled or failed check, other blocked requests fail quietly for this long. */
     private const val COOLDOWN_MS = 30_000L
 
-    /** How long an unused WebView is kept before its memory is given back. */
-    private const val IDLE_MS = 120_000L
+    /**
+     * How long an unused WebView is kept. As long as it lives, pages load without any check, so it
+     * goes early only if the system runs short of memory.
+     */
+    private const val IDLE_MS = 60 * 60_000L
     private const val MARKER = "DoraStreamCloudflareCheck"
 
     // Checks belong to this scope, not to the request that happened to start them: the app cancels
@@ -62,8 +71,24 @@ object CloudflareSolver {
     /** False while a check runs only as a head start, in which case it must stay out of sight. */
     private var wanted = false
 
-    /** Returns once a WebView is on the real site. Throws [ErrorLoadingException] if that fails. */
-    suspend fun ensureReady(url: String, startedByUser: Boolean = false) {
+    private val memoryWatch = object : ComponentCallbacks2 {
+        override fun onTrimMemory(level: Int) {
+            val urgent = level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+                level == ComponentCallbacks2.TRIM_MEMORY_COMPLETE
+            if (urgent) giveBackMemory()
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun onLowMemory() = giveBackMemory()
+        override fun onConfigurationChanged(newConfig: Configuration) = Unit
+    }
+    private var watchingMemory = false
+
+    /**
+     * Returns once a WebView is on the real site: true if that took a check, false if one was ready.
+     * Throws [ErrorLoadingException] if the check isn't passed.
+     */
+    suspend fun ensureReady(url: String, startedByUser: Boolean = false): Boolean {
         val check = withContext(Dispatchers.Main) {
             if (page?.let { it.alive && it.ready } == true) return@withContext null
             wanted = true
@@ -75,6 +100,7 @@ object CloudflareSolver {
             }
         }
         check?.await()
+        return check != null
     }
 
     /**
@@ -98,7 +124,8 @@ object CloudflareSolver {
         val current = page?.takeIf { it.alive && it.ready } ?: return@withContext null
         idleTimer?.cancel()
         try {
-            current.request(url, form)
+            // Reading a big page can stall an old TV once. Ask again before giving up on the page.
+            current.request(url, form) ?: if (current.alive) current.request(url, form) else null
         } finally {
             startIdleTimer()
         }
@@ -111,10 +138,21 @@ object CloudflareSolver {
             ?: throw ErrorLoadingException("Cloudflare check needs the app to be open.")
         waitForOtherInstance(activity)
         dropPage()
+        if (!watchingMemory) {
+            activity.application.registerComponentCallbacks(memoryWatch)
+            watchingMemory = true
+        }
+        ActivityLog.add(if (wanted) "Cloudflare check started" else "Cloudflare check started early, hidden")
 
         val marker = View(activity).apply { tag = MARKER; visibility = View.GONE }
         val root = activity.window.decorView as ViewGroup
         var window: CloudflareDialog? = null
+        val passedAlone = CloudflareSession.lastDurationMs > 0 && !CloudflareSession.neededPerson
+        val patience = when {
+            startedByUser || !passedAlone -> HIDDEN_MS
+            else -> (CloudflareSession.lastDurationMs * 3 / 2).coerceIn(HIDDEN_MS, HIDDEN_LONG_MS)
+        }
+        var told = false
         try {
             root.addView(marker, 0, ViewGroup.LayoutParams(0, 0))
             val current = CloudflareWebPage(activity, hostOf(url)).also { page = it }
@@ -138,7 +176,14 @@ object CloudflareSolver {
                     if (now - started > EARLY_MS) throw ErrorLoadingException("Nobody needed the Cloudflare check.")
                 } else if (shown == null) {
                     val askPerson = state == PageState.NEEDS_USER || state == PageState.BLOCKED
-                    if (!askPerson && now - started < HIDDEN_MS) continue
+                    if (!askPerson && now - started < patience) {
+                        if (!told && now - started > HIDDEN_MS) {
+                            told = true
+                            val text = "Cloudflare is checking this device. Loading continues by itself."
+                            Toast.makeText(activity.applicationContext, text, Toast.LENGTH_LONG).show()
+                        }
+                        continue
+                    }
                     if (!startedByUser && !CloudflareSession.windowEnabled) {
                         throw ErrorLoadingException("Cloudflare check needed. Open DoraStream's settings to run it.")
                     }
@@ -153,12 +198,15 @@ object CloudflareSolver {
 
             current.markReady()
             CloudflareSession.lastDurationMs = SystemClock.elapsedRealtime() - started
+            CloudflareSession.neededPerson = window?.touched == true
+            ActivityLog.add("Cloudflare check passed in ${CloudflareSession.lastDurationMs / 1000}s")
             CookieManager.getInstance().flush()
             CloudflareSession.save(CookieManager.getInstance().getCookie(url).orEmpty(), current.userAgent)
             quietUntil = 0L
             current.hide()
             startIdleTimer()
         } catch (e: Throwable) {
+            ActivityLog.add("Cloudflare check ended: ${e.message ?: e.javaClass.simpleName}")
             if (wanted) quietUntil = SystemClock.elapsedRealtime() + COOLDOWN_MS
             dropPage()
             throw e
@@ -173,6 +221,14 @@ object CloudflareSolver {
         idleTimer?.cancel()
         idleTimer = scope.launch {
             delay(IDLE_MS)
+            dropPage()
+        }
+    }
+
+    private fun giveBackMemory() {
+        scope.launch {
+            if (running?.isActive == true || page == null) return@launch
+            ActivityLog.add("Closed the Cloudflare page, the device is short of memory")
             dropPage()
         }
     }

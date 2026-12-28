@@ -80,6 +80,7 @@ class CloudflareWebPage(private val activity: Activity, private val siteHost: St
 
     fun load(url: String) {
         ready = false
+        CloudflareSession.restoreToWebView(url)
         webView.loadUrl(url)
     }
 
@@ -125,16 +126,17 @@ class CloudflareWebPage(private val activity: Activity, private val siteHost: St
     /** Loads [url] from inside the page. Null if the page never answered. */
     suspend fun request(url: String, form: String?): CfResponse? {
         val id = nextRequestId++
+        CloudflareSession.restoreToWebView(url)
         val urlLiteral = JSONObject.quote(url)
         evaluate(CloudflarePageScripts.startRequest(id, urlLiteral, form?.let { JSONObject.quote(it) }))
         return withTimeoutOrNull(REQUEST_TIMEOUT_MS) {
             var result: CfResponse? = null
             while (alive && result == null) {
                 delay(REQUEST_POLL_MS)
-                result = parseResult(evaluate(CloudflarePageScripts.takeResult(id)))
+                result = parseResult(evaluate(CloudflarePageScripts.readResult(id), RESULT_TIMEOUT_MS))
             }
             result
-        }
+        }.also { evaluate(CloudflarePageScripts.forgetResult(id)) }
     }
 
     private fun parseResult(raw: String?): CfResponse? {
@@ -146,9 +148,9 @@ class CloudflareWebPage(private val activity: Activity, private val siteHost: St
     }
 
     /** Null if the page is gone or too busy to answer, so a hung page can't hang the caller. */
-    private suspend fun evaluate(script: String): String? {
+    private suspend fun evaluate(script: String, timeoutMs: Long = EVALUATE_TIMEOUT_MS): String? {
         if (!alive) return null
-        return withTimeoutOrNull(EVALUATE_TIMEOUT_MS) {
+        return withTimeoutOrNull(timeoutMs) {
             suspendCancellableCoroutine { cont ->
                 webView.evaluateJavascript(script) { if (cont.isActive) cont.resume(it) }
             }
@@ -182,6 +184,7 @@ class CloudflareWebPage(private val activity: Activity, private val siteHost: St
 
         // Low-memory devices kill the WebView's process. Unhandled, that takes the app with it.
         override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+            ActivityLog.add("The system closed the Cloudflare page to free memory")
             destroy()
             return true
         }
@@ -195,7 +198,8 @@ class CloudflareWebPage(private val activity: Activity, private val siteHost: St
 
     private companion object {
         const val EVALUATE_TIMEOUT_MS = 5_000L
-        const val REQUEST_TIMEOUT_MS = 35_000L
+        const val RESULT_TIMEOUT_MS = 20_000L
+        const val REQUEST_TIMEOUT_MS = 60_000L
         const val REQUEST_POLL_MS = 150L
     }
 }

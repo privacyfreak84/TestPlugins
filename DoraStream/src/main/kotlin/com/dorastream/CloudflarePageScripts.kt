@@ -60,11 +60,16 @@ object CloudflarePageScripts {
         (function () {
           var all = window.__doraStream = window.__doraStream || {};
           var x = new XMLHttpRequest();
+          // Scripts, styles and icons are most of a page and never needed. An old TV is slow to hand
+          // them over, and slow used to be mistaken for the page having died.
+          var trim = function (status, body) {
+            return status !== 200 ? body : body.replace(/<(script|style|svg)\b[\s\S]*?<\/\1>/gi, '');
+          };
           var done = function (status) {
             all[$id] = {
               status: status,
               mitigated: status ? (x.getResponseHeader('cf-mitigated') || '') : '',
-              body: status ? x.responseText : ''
+              body: trim(status, status ? x.responseText : '')
             };
           };
           x.open(${if (form == null) "'GET'" else "'POST'"}, $url, true);
@@ -76,14 +81,11 @@ object CloudflarePageScripts {
         })()
     """.trimIndent()
 
-    /** Returns the finished request as an object, or null while it is still running. */
-    fun takeResult(id: Int): String = """
-        (function () {
-          var all = window.__doraStream;
-          if (!all || !all[$id]) return null;
-          var r = all[$id];
-          delete all[$id];
-          return r;
-        })()
-    """.trimIndent()
+    /**
+     * Returns the finished request as an object, or null while it is still running. It stays in the
+     * page until [forgetResult], so an answer that arrives too late can be asked for again.
+     */
+    fun readResult(id: Int): String = "(window.__doraStream && window.__doraStream[$id]) || null"
+
+    fun forgetResult(id: Int): String = "(function () { delete window.__doraStream[$id]; })()"
 }

@@ -71,6 +71,7 @@ object DoraStreamSettings {
             },
             "Delete saved pages (fetch everything again)" to { clearPages(activity) },
             "Clear Cloudflare cookies" to { clearCookies(activity, site) },
+            "Recent activity (what failed and why)" to { showActivity(activity) },
             deviceInfo(activity) to { show(activity, site) },
         )
         AlertDialog.Builder(activity)
@@ -114,6 +115,14 @@ object DoraStreamSettings {
         }
     }
 
+    private fun showActivity(activity: Activity) {
+        AlertDialog.Builder(activity)
+            .setTitle("Recent activity, newest first")
+            .setMessage(ActivityLog.read().joinToString("\n").ifEmpty { "Nothing yet." })
+            .setPositiveButton("Close", null)
+            .show()
+    }
+
     private fun clearPages(activity: Activity) {
         scope.launch {
             SavedPages.clear()
@@ -125,7 +134,7 @@ object DoraStreamSettings {
         scope.launch {
             CloudflareSolver.discard()
             CloudflareSession.clear(site.mainUrl)
-            CloudflareHttp.reset()
+            CloudflareSession.directRefused = false
             toast(activity, "Cloudflare cookies cleared")
         }
     }
