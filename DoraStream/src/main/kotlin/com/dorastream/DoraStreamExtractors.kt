@@ -478,7 +478,7 @@ open class Abyass : ExtractorApi() {
         ActivityLog.add("Abyss input=" + host + " failed: " + it.javaClass.simpleName + " " + it.message.orEmpty())
     }.getOrNull()
 
-    private fun addAbyssLink(
+    private suspend fun addAbyssLink(
         links: MutableList<ExtractorLink>,
         pageUrl: String,
         streamHeaders: Map<String, String>,
