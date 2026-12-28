@@ -20,10 +20,15 @@ class CloudflareDialog(activity: Activity, private val page: CloudflareWebPage) 
         private set
 
     private lateinit var status: TextView
+    private lateinit var autoTick: CloudflareAutoTick
 
     @Suppress("DEPRECATION")
     override fun buildContent() {
-        setOnCancelListener { cancelled = true }
+        setOnCancelListener {
+            cancelled = true
+            autoTick.stop()
+        }
+        setOnDismissListener { autoTick.stop() }
         val pad = dp(if (isTv) 24 else 12)
         val column = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
@@ -55,10 +60,12 @@ class CloudflareDialog(activity: Activity, private val page: CloudflareWebPage) 
         val pageHolder = object : FrameLayout(activity) {
             override fun onInterceptTouchEvent(ev: MotionEvent?): Boolean {
                 touched = true
+                autoTick.markUser()
                 return false
             }
         }
         page.moveTo(pageHolder)
+        autoTick = CloudflareAutoTick(page.webView) { isShowing && !cancelled }
         // On a TV a smaller page is less to draw, and less distance for the pointer to cover.
         val pageWidth = if (isTv) dp(TV_PAGE_WIDTH_DP) else ViewGroup.LayoutParams.MATCH_PARENT
         val holderParams = LinearLayout.LayoutParams(pageWidth, 0, 1f)
@@ -68,6 +75,7 @@ class CloudflareDialog(activity: Activity, private val page: CloudflareWebPage) 
 
         val match = ViewGroup.LayoutParams.MATCH_PARENT
         root.addView(column, FrameLayout.LayoutParams(match, match))
+        autoTick.start()
     }
 
     override fun scrollPage(pixels: Int) = page.webView.scrollBy(0, pixels)

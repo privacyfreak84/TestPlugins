@@ -61,6 +61,10 @@ object DoraStreamSettings {
         val actions = listOf<Pair<String, () -> Unit>>(
             "Audio language: $language" to { chooseLanguage(activity) },
             "Run Cloudflare check now" to { runCheck(activity, site) },
+            "Auto-tick Cloudflare verification: ${if (CloudflareSession.autoTick) "on" else "off"}" to {
+                CloudflareSession.autoTick = !CloudflareSession.autoTick
+                show(activity, site)
+            },
             "Open Cloudflare check when needed: $window" to {
                 CloudflareSession.windowEnabled = !CloudflareSession.windowEnabled
                 show(activity, site)

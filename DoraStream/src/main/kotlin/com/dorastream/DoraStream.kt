@@ -181,6 +181,17 @@ class DoraStream : MainAPI() {
             .filter { it.isNotBlank() }
         val rating = document.selectFirst(".anime-score-counts span:eq(1)")?.text()?.trim()
 
+        // The original provider also exposed the wide backdrop and the basic title metadata.
+        // Keep DoraStream's current poster/synopsis/tag/rating selectors and add these fields.
+        val backgroundPoster = document.selectFirst("main div.absolute img")?.extractImageUrl()
+            ?: document.selectFirst("meta[property=og:image]")?.attr("content")?.let(::finishImageUrl)
+        val originalDetails = document.select(
+            "div.flex.flex-wrap.justify-center.lg\\:justify-start.gap-1.lg\\:gap-2.mb-4.text-sm.font-semibold span"
+        )
+        val year = originalDetails.getOrNull(3)?.text()?.trim()?.toIntOrNull()
+        val contentRating = originalDetails.getOrNull(6)?.text()?.trim()?.takeIf { it.isNotBlank() }
+        val duration = originalDetails.getOrNull(7)?.text()?.trim()?.toIntOrNull()
+
         // Episodes are listed directly in the page HTML now - no AJAX call
         // needed (the site used to paginate this via an admin-ajax.php
         // endpoint; that endpoint and its container no longer exist on the
@@ -195,6 +206,10 @@ class DoraStream : MainAPI() {
             return newMovieLoadResponse(title, url, TvType.AnimeMovie, url) {
                 posterUrl = poster
                 posterHeaders = headers
+                backgroundPosterUrl = backgroundPoster
+                this.year = year
+                this.duration = duration
+                this.contentRating = contentRating
                 plot = synopsis
                 this.tags = tags
                 rating?.toDoubleOrNull()?.let { score = Score.from10(it) }
@@ -209,15 +224,23 @@ class DoraStream : MainAPI() {
                 ?: ep.selectFirst(".episode-list-item-number")?.text()?.trim()?.toIntOrNull()
             val epTitle = ep.selectFirst(".episode-list-item-title")?.text()?.trim()
 
+            val episodePoster = ep.selectFirst("img")?.extractImageUrl()
+                ?: ep.attr("data-thumbnail").takeIf { it.isNotBlank() }?.let(::finishImageUrl)
+
             newEpisode(epUrl) {
                 this.episode = epNum
                 this.name = epTitle?.ifBlank { null }
+                this.posterUrl = episodePoster
             }
         }
 
         return newAnimeLoadResponse(title, url, TvType.Anime) {
             posterUrl = poster
             posterHeaders = headers
+            backgroundPosterUrl = backgroundPoster
+            this.year = year
+            this.duration = duration
+            this.contentRating = contentRating
             plot = synopsis
             this.tags = tags
             rating?.toDoubleOrNull()?.let { score = Score.from10(it) }

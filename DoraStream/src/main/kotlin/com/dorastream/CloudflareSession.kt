@@ -20,6 +20,7 @@ object CloudflareSession {
     private const val KEY_LAST_USED = "last_used"
     private const val KEY_LAST_DURATION = "last_duration"
     private const val KEY_SITE_PLAYER = "always_site_player"
+    private const val KEY_AUTO_TICK = "auto_tick"
     private const val KEY_NEEDED_PERSON = "needed_person"
     private const val KEY_DIRECT_REFUSED = "direct_refused"
     private const val DIRECT_RETRY_MS = 7 * 24 * 3_600_000L
@@ -63,6 +64,13 @@ object CloudflareSession {
         get() = prefs?.getBoolean(KEY_SITE_PLAYER, false) ?: false
         set(value) {
             prefs?.edit()?.putBoolean(KEY_SITE_PLAYER, value)?.apply()
+        }
+
+    /** Automatically press the Cloudflare checkbox when it appears in the existing check window. */
+    var autoTick: Boolean
+        get() = prefs?.getBoolean(KEY_AUTO_TICK, true) ?: true
+        set(value) {
+            prefs?.edit()?.putBoolean(KEY_AUTO_TICK, value)?.apply()
         }
 
     /** Whether someone had to tap something in the last passed check. */
