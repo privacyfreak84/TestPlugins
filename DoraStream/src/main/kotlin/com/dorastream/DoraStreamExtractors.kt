@@ -19,21 +19,22 @@ import java.math.BigInteger
 import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.security.KeyPairGenerator
+import java.security.MessageDigest
 import java.security.Signature
 import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
-import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.ensureActive
+import kotlin.random.Random
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.RequestBody.Companion.toRequestBody
 
 private const val BYSE_USER_AGENT =
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+    "Mozilla/5.0 (Linux; Android 10; TX6s) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Mobile Safari/537.36"
 
 private val byseJson by lazy { jacksonObjectMapper() }
 
@@ -44,96 +45,149 @@ open class ByseSX : ExtractorApi() {
     override val requiresReferer = true
 
     override suspend fun getUrl(url: String, referer: String?): List<ExtractorLink>? = runCatching {
-        val uri = URI(url)
-        val embedCode = Regex("/e/([A-Za-z0-9]+)", RegexOption.IGNORE_CASE)
-            .find(uri.path)?.groupValues?.get(1)
-            ?: uri.path.trimEnd('/').substringAfterLast('/').takeIf { it.isNotBlank() }
+        val initialUri = URI(url)
+        val initialHost = initialUri.host.orEmpty()
+        val finalUrl = if (initialHost in REDIRECT_HOSTS) {
+            url.replaceFirst(initialHost, "streamlyplayero.online")
+        } else {
+            url
+        }
+        val uri = URI(finalUrl)
+        val embedCode = uri.path.trimEnd('/').substringAfterLast('/').takeIf { it.isNotBlank() }
             ?: return null
-
-        val parentUrl = referer?.takeIf { it.isNotBlank() } ?: url
-        val parentHost = runCatching { URI(parentUrl).host }.getOrNull().orEmpty()
-        val embedHeaders = mapOf(
-            "X-Embed-Origin" to parentHost,
-            "X-Embed-Referer" to parentUrl,
-            "X-Embed-Parent" to url,
-        )
         val origin = uri.scheme + "://" + uri.authority
-        val detailsHeaders = mapOf(
+        val headers = mutableMapOf(
             "User-Agent" to BYSE_USER_AGENT,
-            "Referer" to url,
-        ) + embedHeaders
-        val details = byseJson.readTree(
-            app.get("$origin/api/videos/$embedCode/embed/details", headers = detailsHeaders).text
-        )
-        val frameUrl = details.path("embed_frame_url").asText(url)
-        val frameUri = URI(frameUrl)
-        val frameBase = frameUri.scheme + "://" + frameUri.authority
-        val frameCode = embedCode
-        val frameHeaders = mapOf(
-            "Origin" to frameBase,
-            "Referer" to frameUrl,
-            "User-Agent" to BYSE_USER_AGENT,
+            "Referer" to "$origin/",
+            "Origin" to origin,
         )
 
-        val fingerprintInfo = getFingerprint(frameBase)
-            ?: throw IllegalStateException("Byse could not attest this client")
-        val fingerprint = mapOf(
-            "token" to fingerprintInfo.token,
-            "viewer_id" to fingerprintInfo.viewerId,
-            "device_id" to fingerprintInfo.deviceId,
+        // DoraBash first uses the regular details endpoint, then the embed variant.
+        var detailsPrefix = ""
+        var details = getJson("$origin/api/videos/$embedCode/details", headers)
+        if (details == null || details.path("embed_frame_url").asText().isBlank()) {
+            detailsPrefix = "embed/"
+            details = getJson("$origin/api/videos/$embedCode/embed/details", headers)
+        }
+        if (details == null) throw IllegalStateException("Byse details response was empty")
+
+        val embedFrameUrl = details.path("embed_frame_url").asText()
+        val frameBase: String
+        val frameCode: String
+        if (embedFrameUrl.isNotBlank()) {
+            val frameUri = URI(embedFrameUrl)
+            frameBase = frameUri.scheme + "://" + frameUri.authority
+            frameCode = frameUri.path.trimEnd('/').substringAfterLast('/').ifBlank { embedCode }
+
+            val parentUrl = referer?.takeIf { it.isNotBlank() } ?: finalUrl
+            val parentHost = runCatching { URI(parentUrl).host }.getOrNull().orEmpty()
+            headers["Referer"] = "$frameBase/"
+            headers["Origin"] = frameBase
+            headers["X-Embed-Parent"] = finalUrl
+            headers["X-Embed-Origin"] = parentHost
+            headers["X-Embed-Referer"] = parentUrl
+        } else {
+            frameBase = origin
+            frameCode = embedCode
+        }
+
+        // The host can disable its extra challenge. Keep the ordinary fingerprint path in that case.
+        val settings = getJson(
+            "$frameBase/api/videos/$frameCode/" + detailsPrefix + "settings",
+            headers,
         )
-        val cookie = "byse_viewer_id=${fingerprintInfo.viewerId}; byse_device_id=${fingerprintInfo.deviceId}"
-        val sessionHeaders = frameHeaders + embedHeaders + ("Cookie" to cookie)
+        val initialFingerprint = createInitialFingerprint()
+        headers["Cookie"] =
+            "byse_viewer_id=" + initialFingerprint.viewerId +
+                "; byse_device_id=" + initialFingerprint.deviceId
+        var fingerprint = initialFingerprint.asPayload()
+
+        if (settings?.path("captcha_required")?.asBoolean(false) == true) {
+            val challenge = postJson("$frameBase/api/videos/access/challenge", null, headers)
+            val nonce = challenge.path("nonce").asText()
+            val challengeId = challenge.path("challenge_id").asText()
+            if (nonce.isBlank() || challengeId.isBlank()) {
+                throw IllegalStateException("Byse did not return an access challenge")
+            }
+
+            val attest = postJson(
+                "$frameBase/api/videos/access/attest",
+                byseJson.writeValueAsString(buildAttestationBody(challenge)),
+                headers,
+            )
+            val token = attest.path("token").asText()
+            if (token.isBlank()) throw IllegalStateException("Byse did not attest this client")
+
+            fingerprint = mapOf(
+                "token" to token,
+                "viewer_id" to attest.path("viewer_id").asText(),
+                "device_id" to attest.path("device_id").asText(),
+                "confidence" to attest.path("confidence").asDouble(1.0),
+            )
+        }
 
         val captcha = postJson(
-            "$frameBase/api/videos/$frameCode/embed/captcha",
+            "$frameBase/api/videos/$frameCode/" + detailsPrefix + "captcha",
             byseJson.writeValueAsString(mapOf("fingerprint" to fingerprint)),
-            sessionHeaders,
+            headers,
         )
         val powNonce = captcha.path("pow_nonce").asText()
         val powDifficulty = captcha.path("pow_difficulty").asInt()
         val powToken = captcha.path("pow_token").asText()
-        if (powNonce.isBlank() || powToken.isBlank()) {
+        if (powNonce.isNotBlank() && powToken.isNotBlank()) {
+            val solution = solveByseProof(powNonce, powDifficulty)
+                ?: throw IllegalStateException("Byse proof-of-work did not complete")
+            val verification = postJson(
+                "$frameBase/api/videos/$frameCode/" + detailsPrefix + "captcha/verify",
+                byseJson.writeValueAsString(
+                    mapOf(
+                        "pow_token" to powToken,
+                        "solution" to solution,
+                        "fingerprint" to fingerprint,
+                    )
+                ),
+                headers,
+            )
+            val captchaToken = verification.path("token").asText()
+            if (captchaToken.isNotBlank()) headers["X-Captcha-Token"] = captchaToken
+        } else if (settings?.path("captcha_required")?.asBoolean(false) == true) {
             throw IllegalStateException("Byse did not return a proof-of-work challenge")
         }
-        val solution = solveByseProof(powNonce, powDifficulty)
-
-        val verification = postJson(
-            "$frameBase/api/videos/$frameCode/embed/captcha/verify",
-            byseJson.writeValueAsString(
-                mapOf(
-                    "pow_token" to powToken,
-                    "solution" to solution,
-                    "fingerprint" to fingerprint,
-                )
-            ),
-            sessionHeaders,
-        )
-        val captchaToken = verification.path("token").asText()
-        if (captchaToken.isBlank()) throw IllegalStateException("Byse verification did not return a playback token")
 
         val playbackResponse = postJson(
-            "$frameBase/api/videos/$frameCode/embed/playback",
+            "$frameBase/api/videos/$frameCode/" + detailsPrefix + "playback",
             byseJson.writeValueAsString(mapOf("fingerprint" to fingerprint)),
-            sessionHeaders + ("X-Captcha-Token" to captchaToken),
+            headers,
         )
-        val sourceNodes = playbackResponse.path("playback").takeIf { it.isObject }?.let(::decryptBysePlayback)
-            ?: playbackResponse.path("sources")
+        val directSources = playbackResponse.path("sources")
+        val sourceNodes = if (directSources.isArray && !directSources.isEmpty) {
+            directSources
+        } else {
+            val encryptedPlayback = playbackResponse.path("playback")
+            if (!encryptedPlayback.isObject) {
+                throw IllegalStateException("Byse playback contained no sources")
+            }
+            decryptBysePlayback(encryptedPlayback)
+        }
         if (!sourceNodes.isArray) throw IllegalStateException("Byse playback contained no sources")
 
         sourceNodes.mapNotNull { source ->
             val streamUrl = source.path("url").asText().takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            val sourceLabel = source.path("label").asText().ifBlank { name }
+            val sourceQuality = source.path("quality").asText()
+            val sourceLabel = source.path("label").asText().ifBlank {
+                sourceQuality.ifBlank { name }
+            }
             val mimeType = source.path("mime_type").asText()
             val linkType = if (
                 mimeType.contains("mpegurl", ignoreCase = true) ||
                 streamUrl.contains(".m3u8", ignoreCase = true)
             ) ExtractorLinkType.M3U8 else INFER_TYPE
             newExtractorLink(name, sourceLabel, streamUrl, linkType) {
-                this.referer = frameUrl
-                this.headers = sessionHeaders
-                quality = Regex("""\d{3,4}""").find(sourceLabel)?.value?.toIntOrNull()
-                    ?: Qualities.Unknown.value
+                this.referer = "$frameBase/"
+                this.headers = headers
+                quality = Regex("""\d{3,4}""")
+                    .find("$sourceQuality $sourceLabel")?.value?.toIntOrNull()
+                    ?: source.path("height").asInt(Qualities.Unknown.value)
             }
         }.takeIf { it.isNotEmpty() }
     }.onFailure {
@@ -144,59 +198,89 @@ open class ByseSX : ExtractorApi() {
         val token: String,
         val viewerId: String,
         val deviceId: String,
-        val expiresAtMs: Long,
-    )
+        val confidence: Double,
+    ) {
+        fun asPayload(): Map<String, Any> = mapOf(
+            "token" to token,
+            "viewer_id" to viewerId,
+            "device_id" to deviceId,
+            "confidence" to confidence,
+        )
+    }
 
-    /** Matches the client fingerprint sent by the original DoraBash Byse extractor. */
-    private fun clientInfoJson(userAgent: String): Map<String, Any> = mapOf(
-        "user_agent" to userAgent,
-        "architecture" to "x86",
-        "bitness" to "64",
-        "platform" to "Windows",
-        "platform_version" to "19.0.0",
-        "model" to "",
-        "ua_full_version" to "156.0.0.0",
-        "brand_full_versions" to listOf(mapOf("brand" to "Chromium", "version" to "156.0.0.0")),
-        "pixel_ratio" to 1.5,
-        "screen_width" to 1707,
-        "screen_height" to 960,
-        "color_depth" to 24,
-        "languages" to listOf("en-US", "en"),
-        "timezone" to "Asia/Calcutta",
-        "hardware_concurrency" to 16,
-        "device_memory" to 32,
-        "touch_points" to 10,
-        "webgl_vendor" to "Google Inc. (NVIDIA)",
-        "webgl_renderer" to "ANGLE (NVIDIA, NVIDIA GeForce RTX 3050)",
-        "canvas_hash" to "kAgqJEdOHUksGUIqOV1Lm8yTlNuN0VQM2EgcK3qPvCA",
-        "audio_hash" to "MJveI3vpd34iGuvYDlAu2IULlxJjuY7ADfx6jWxQzGE",
-        "webgl_params_hash" to "UKvLENYSEwiueaJhh0svJc442PKx-YIMoVhA3AVUZvI",
-        "fonts_hash" to "Ald5rN-eDzq_1Hn7WcYP9MHallOy96y1K1Ce-23DqJY",
-        "codecs_hash" to "qJye5DfMLC0co_nw835Vyx_VcUOEnA01Coov9OtwHZs",
-        "media_devices" to "ai1ao1vi1",
-        "pointer_type" to "fine,hover,touch",
-        "extra" to mapOf("vendor" to "Google Inc.", "appVersion" to userAgent),
-    )
+    /** DoraBash's local ten-minute viewer/device fingerprint. */
+    private fun createInitialFingerprint(): ByseFingerprint {
+        fun randomId(): String = buildString {
+            repeat(16) {
+                append(Random.nextInt(0, 256).toString(16).padStart(2, '0'))
+            }
+        }
 
-    /** Share a Byse attestation across episodes for nine minutes, as the original provider does. */
-    private suspend fun getFingerprint(apiBase: String): ByseFingerprint? {
-        val now = System.currentTimeMillis()
-        fingerprintCache[apiBase]?.takeIf { it.expiresAtMs > now }?.let { return it }
+        val viewerId = randomId()
+        val deviceId = randomId()
+        val confidence = Math.rint(Random.Default.nextDouble(0.83, 0.94) * 100.0) / 100.0
+        val issuedAt = System.currentTimeMillis() / 1000
+        val fingerprintJson =
+            """{"viewer_id":"$viewerId","device_id":"$deviceId","confidence":$confidence,"iat":$issuedAt,"exp":""" +
+                (issuedAt + 600) + "}"
+        val encoded = encodeBase64Url(fingerprintJson.toByteArray(StandardCharsets.UTF_8))
+        val signature = encodeBase64Url(
+            MessageDigest.getInstance("SHA-256").digest(encoded.toByteArray(StandardCharsets.UTF_8))
+        )
+        return ByseFingerprint("$encoded.$signature", viewerId, deviceId, confidence)
+    }
 
-        val headers = mapOf("Accept" to "*/*")
-        val challenge = postJson("$apiBase/api/videos/access/challenge", null, headers)
-        val nonce = challenge.path("nonce").asText()
-        val challengeId = challenge.path("challenge_id").asText()
-        if (nonce.isBlank() || challengeId.isBlank()) return null
+    /** The original Android client profile and per-attestation hashes used by Byse. */
+    private fun clientInfoJson(): Map<String, Any> {
+        val r = Random.Default.nextDouble()
+        val userAgent = BYSE_USER_AGENT
+        val appVersion =
+            "5.0 (Linux; Android 10; TX6s) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Mobile Safari/537.36"
+        fun hash(value: Double): String = encodeBase64Url(
+            MessageDigest.getInstance("SHA-256")
+                .digest(value.toString().toByteArray(StandardCharsets.UTF_8))
+        )
+        return mapOf(
+            "user_agent" to userAgent,
+            "architecture" to "arm",
+            "bitness" to "32",
+            "platform" to "Android",
+            "platform_version" to "10.0.0",
+            "model" to "TX6s",
+            "ua_full_version" to "137.0.7337.0",
+            "brand_full_versions" to listOf(mapOf("brand" to "Chromium", "version" to "137.0.7337.0")),
+            "pixel_ratio" to 1,
+            "screen_width" to 1280,
+            "screen_height" to 720,
+            "color_depth" to 24,
+            "languages" to listOf("en-US"),
+            "timezone" to "America/New_York",
+            "hardware_concurrency" to 4,
+            "device_memory" to 2,
+            "touch_points" to 1,
+            "webgl_vendor" to "Google Inc. (ARM)",
+            "webgl_renderer" to "ANGLE (ARM, Mali-G31 MP2, OpenGL ES 3.2)",
+            "canvas_hash" to hash(r),
+            "audio_hash" to hash(r + 1.0),
+            "webgl_params_hash" to hash(r + 2.0),
+            "fonts_hash" to hash(r + 3.0),
+            "codecs_hash" to hash(r + 4.0),
+            "media_devices" to "ai1ao1vi4",
+            "pointer_type" to "coarse",
+            "extra" to mapOf("vendor" to "Google Inc.", "appVersion" to appVersion),
+        )
+    }
 
+    /** Create the signed P-256 challenge response expected by Byse. */
+    private fun buildAttestationBody(challenge: JsonNode): Map<String, Any> {
         val keyGenerator = KeyPairGenerator.getInstance("EC")
         keyGenerator.initialize(ECGenParameterSpec("secp256r1"))
         val keyPair = keyGenerator.generateKeyPair()
         val publicKey = keyPair.public as ECPublicKey
         val signer = Signature.getInstance("SHA256withECDSA")
         signer.initSign(keyPair.private)
+        val nonce = challenge.path("nonce").asText()
         signer.update(nonce.toByteArray(StandardCharsets.UTF_8))
-        val signature = encodeBase64Url(derSignatureToRaw(signer.sign()))
         val publicJwk = mapOf(
             "crv" to "P-256",
             "ext" to true,
@@ -205,34 +289,21 @@ open class ByseSX : ExtractorApi() {
             "x" to encodeBase64Url(publicKey.w.affineX.toFixed32()),
             "y" to encodeBase64Url(publicKey.w.affineY.toFixed32()),
         )
-        val attestBody = mapOf(
+        return mapOf(
             "viewer_id" to "",
             "device_id" to "",
-            "challenge_id" to challengeId,
+            "challenge_id" to challenge.path("challenge_id").asText(),
             "nonce" to nonce,
-            "signature" to signature,
+            "signature" to encodeBase64Url(derSignatureToRaw(signer.sign())),
             "public_key" to publicJwk,
-            "client" to clientInfoJson(BYSE_USER_AGENT),
+            "client" to clientInfoJson(),
             "storage" to emptyMap<String, String>(),
             "attributes" to mapOf("entropy" to "high"),
         )
-        val attest = postJson(
-            "$apiBase/api/videos/access/attest",
-            byseJson.writeValueAsString(attestBody),
-            headers,
-        )
-        val token = attest.path("token").asText()
-        if (token.isBlank()) return null
-
-        val fingerprint = ByseFingerprint(
-            token = token,
-            viewerId = attest.path("viewer_id").asText(),
-            deviceId = attest.path("device_id").asText(),
-            expiresAtMs = System.currentTimeMillis() + FINGERPRINT_TTL_MS,
-        )
-        fingerprintCache[apiBase] = fingerprint
-        return fingerprint
     }
+
+    private suspend fun getJson(url: String, headers: Map<String, String>): JsonNode? =
+        runCatching { byseJson.readTree(app.get(url, headers = headers).text) }.getOrNull()
 
     private suspend fun postJson(url: String, body: String?, headers: Map<String, String>): JsonNode {
         val response = if (body == null) {
@@ -246,11 +317,26 @@ open class ByseSX : ExtractorApi() {
 
     private fun decryptBysePlayback(playback: JsonNode): JsonNode {
         val keyParts = playback.path("key_parts")
-        val key = keyParts.takeIf { it.isArray }?.mapNotNull {
-            runCatching { decodeBase64Url(it.asText()) }.getOrNull()?.takeIf { part -> part.size == 16 }
-        }?.fold(ByteArray(0)) { acc, part -> acc + part }
-            ?: throw IllegalStateException("Byse playback key was missing")
-        if (key.size !in setOf(16, 24, 32)) throw IllegalStateException("Byse playback key had an invalid length")
+        if (!keyParts.isArray || keyParts.isEmpty) {
+            throw IllegalStateException("Byse playback key was missing")
+        }
+        val version = playback.path("version").asInt(0)
+        val encodedParts = if (version > 0) {
+            val first = version - 1
+            val last = keyParts.size() - version
+            if (first !in 0 until keyParts.size() || last !in 0 until keyParts.size()) {
+                throw IllegalStateException("Byse playback key version was invalid")
+            }
+            listOf(keyParts[first], keyParts[last])
+        } else {
+            keyParts.toList()
+        }
+        val key = encodedParts.fold(ByteArray(0)) { acc, part ->
+            acc + decodeBase64Url(part.asText())
+        }
+        if (key.size !in setOf(16, 24, 32)) {
+            throw IllegalStateException("Byse playback key had an invalid length")
+        }
 
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(
@@ -263,17 +349,24 @@ open class ByseSX : ExtractorApi() {
         return byseJson.readTree(text).path("sources")
     }
 
-    private suspend fun solveByseProof(nonce: String, difficulty: Int): String =
+    /** Mirrors the original's bounded twenty-second proof-of-work attempt. */
+    private suspend fun solveByseProof(nonce: String, difficulty: Int): String? =
         withContext(Dispatchers.Default) {
             if (difficulty <= 0) return@withContext "0"
-            val prefix = "$nonce:".toByteArray(Charsets.ISO_8859_1)
-            for (counter in 0L..200_000_000L) {
-                if (counter % 1024L == 0L) kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                val suffix = counter.toString().toByteArray(Charsets.ISO_8859_1)
-                val bytes = prefix + suffix
-                if (leadingZeroBits(powHash(bytes)) >= difficulty) return@withContext counter.toString()
+            val prefix = "$nonce:".toByteArray(Charsets.US_ASCII)
+            val startedAt = System.currentTimeMillis()
+            var counter = 0L
+            while (System.currentTimeMillis() - startedAt <= 20_000L) {
+                repeat(1024) {
+                    if (counter % 128L == 0L) kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    val bytes = prefix + counter.toString().toByteArray(Charsets.US_ASCII)
+                    if (leadingZeroBits(powHash(bytes)) >= difficulty) {
+                        return@withContext counter.toString()
+                    }
+                    counter++
+                }
             }
-            throw IllegalStateException("Byse proof-of-work did not complete")
+            null
         }
 
     private fun powHash(data: ByteArray): IntArray {
@@ -355,12 +448,11 @@ open class ByseSX : ExtractorApi() {
         }
         return readInteger() + readInteger()
     }
+
     private companion object {
-        const val FINGERPRINT_TTL_MS = 9 * 60_000L
-        val fingerprintCache = ConcurrentHashMap<String, ByseFingerprint>()
+        val REDIRECT_HOSTS = setOf("boosteradx.online", "byse.sx", "streamlyplayer.online")
     }
 }
-
 /** The second Byse domain registered by the original plugin. */
 class ByseVepoin : ByseSX() {
     override var mainUrl = "https://bysevepoin.com"
