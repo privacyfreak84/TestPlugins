@@ -20,6 +20,7 @@ object CloudflareSession {
     private const val KEY_LAST_USED = "last_used"
     private const val KEY_LAST_DURATION = "last_duration"
     private const val KEY_SITE_PLAYER = "always_site_player"
+    private const val KEY_MANUAL_BYSE_PLAYER = "manual_byse_player"
     private const val KEY_AUTO_TICK = "auto_tick"
     private const val KEY_NEEDED_PERSON = "needed_person"
     private const val KEY_DIRECT_REFUSED = "direct_refused"
@@ -64,6 +65,13 @@ object CloudflareSession {
         get() = prefs?.getBoolean(KEY_SITE_PLAYER, false) ?: false
         set(value) {
             prefs?.edit()?.putBoolean(KEY_SITE_PLAYER, value)?.apply()
+        }
+
+    /** Open Byse in its real WebView so the user can complete its own human-verification step. */
+    var manualBysePlayer: Boolean
+        get() = prefs?.getBoolean(KEY_MANUAL_BYSE_PLAYER, false) ?: false
+        set(value) {
+            prefs?.edit()?.putBoolean(KEY_MANUAL_BYSE_PLAYER, value)?.apply()
         }
 
     /** Automatically press the Cloudflare checkbox when it appears in the existing check window. */
