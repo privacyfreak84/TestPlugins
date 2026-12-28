@@ -1,6 +1,11 @@
 package com.dorastream
 
 import com.fasterxml.jackson.databind.JsonNode
+import android.util.Base64
+import java.security.MessageDigest
+import javax.crypto.Cipher
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.extractors.Filesim
@@ -60,9 +65,6 @@ open class ByseSX : ExtractorApi() {
 
         headers["Referer"] = frameUrl
         headers["Origin"] = frameBase
-        headers["X-Embed-Parent"] = url
-        headers["X-Embed-Origin"] = uri.host.orEmpty()
-        headers["X-Embed-Referer"] = referer?.takeIf { it.isNotBlank() } ?: url
 
         // Current Byse challenge protocol: its enc-byse service creates the attestation payload.
         val challenge = postJson(
@@ -100,6 +102,8 @@ open class ByseSX : ExtractorApi() {
                 "confidence" to attestation.path("confidence").asDouble(1.0),
             )
         )
+        // The player expects the parent-page context only after access attestation succeeds.
+        headers["X-Embed-Parent"] = url
         headers["Cookie"] = "byse_viewer_id=" + viewerId + "; byse_device_id=" + deviceId
 
         // The current platform routes captcha and playback through the /embed/ API namespace.
@@ -334,8 +338,8 @@ class ByseMfw09 : ByseSX() {
 }
 
 /**
- * Abyss player. The apex domain can time out on networks where its player subdomain works.
- * Normalize short links and apex URLs to the player host before requesting the page.
+ * Abyss player (formerly Hydrax). Its datas payload is decoded locally so playback
+ * does not depend on the external enc-dec.app decryption service.
  */
 open class Abyass : ExtractorApi() {
     override val name = "Abyass"
@@ -358,70 +362,238 @@ open class Abyass : ExtractorApi() {
             inputHost == "player.abyssplayer.com" || inputHost.endsWith(".abyssplayer.com")
         ) inputHost else "player.abyssplayer.com"
         val pageUrl = "https://" + playerHost + "/?v=" + contentId
-        val playerOrigin = "https://" + playerHost
         val pageHeaders = mapOf(
             "User-Agent" to ABYSS_USER_AGENT,
             "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            "Referer" to (referer?.takeIf { it.isNotBlank() } ?: url),
-            "Origin" to playerOrigin,
+            // Match the player embed request: the embed URL itself is the page referer.
+            "Referer" to url,
         )
 
         val pageResponse = app.get(pageUrl, headers = pageHeaders)
         if (pageResponse.code !in 200..299) {
             throw IllegalStateException("Abyss player page HTTP " + pageResponse.code + " on " + playerHost)
         }
-        val document = pageResponse.document
-        val scripts = document.select("script").joinToString("\n") { it.data() }
+        val html = pageResponse.text
         val encoded = Regex("""(?:const|var)\s+datas\s*=\s*"([^"]+)"""")
-            .find(scripts)?.groupValues?.get(1)
-            ?: throw IllegalStateException("Abyss player page did not contain its datas payload")
+            .find(html)?.groupValues?.get(1)
 
-        val decryptResponse = app.post(
-            "https://enc-dec.app/api/dec-abyss",
-            headers = mapOf(
-                "User-Agent" to ABYSS_USER_AGENT,
-                "Accept" to "application/json",
-            ),
-            requestBody = byseJson.writeValueAsString(mapOf("text" to encoded))
-                .toRequestBody("application/json".toMediaTypeOrNull()),
+        val streamHeaders = mapOf(
+            "User-Agent" to ABYSS_USER_AGENT,
+            "Referer" to pageUrl,
         )
-        if (decryptResponse.code !in 200..299) {
-            throw IllegalStateException("Abyss decrypt API HTTP " + decryptResponse.code)
-        }
-        val decoded = runCatching { byseJson.readTree(decryptResponse.text) }.getOrElse {
-            throw IllegalStateException("Abyss decrypt API returned non-JSON", it)
-        }
-        val result = decoded.path("result")
-        if (decoded.path("status").asInt(-1) != 200 || result.isMissingNode || result.isNull) {
-            val detail = decoded.path("error").asText()
-            throw IllegalStateException("Abyss decrypt API rejected payload: " + detail.take(120))
-        }
-        val sources = result.path("sources")
-        if (!sources.isArray) {
-            throw IllegalStateException("Abyss decrypt response contained no sources")
+
+        if (encoded.isNullOrBlank()) {
+            val legacyUrl = legacyAbyssUrl(html)
+            if (legacyUrl != null) {
+                return@runCatching listOf(newExtractorLink(name, name + " - Video", legacyUrl, INFER_TYPE) {
+                    this.referer = pageUrl
+                    this.headers = streamHeaders
+                    quality = Qualities.Unknown.value
+                })
+            }
+            throw IllegalStateException("Abyss player page did not contain a datas or legacy source payload")
         }
 
-        sources.mapNotNull { source ->
-            if (!source.path("status").asBoolean(true)) return@mapNotNull null
-            val streamUrl = source.path("url").asText().takeIf { it.isNotBlank() }
-                ?: return@mapNotNull null
-            val sourceType = source.path("type").asText()
-            val codec = source.path("codec").asText()
-            newExtractorLink(name, name + " [" + codec + "] " + sourceType, streamUrl, INFER_TYPE) {
-                this.referer = pageUrl
-                this.headers = mapOf(
-                    "User-Agent" to ABYSS_USER_AGENT,
-                    "Referer" to pageUrl,
-                    "Origin" to playerOrigin,
+        val datas = decodeAbyssDatas(encoded)
+            ?: throw IllegalStateException("Abyss datas payload was not valid base64 JSON")
+        val mediaNode = datas.path("media")
+        val media = when {
+            mediaNode.isObject -> mediaNode
+            mediaNode.isTextual -> decryptAbyssMedia(mediaNode.asText(), datas)
+            else -> null
+        } ?: throw IllegalStateException("Abyss datas payload did not contain readable media")
+
+        val links = mutableListOf<ExtractorLink>()
+        val hls = media.path("hls")
+        val mainPlaylist = hls.path("file").asText().ifBlank { hls.path("url").asText() }
+        if (mainPlaylist.isNotBlank()) {
+            addAbyssLink(
+                links = links,
+                pageUrl = pageUrl,
+                streamHeaders = streamHeaders,
+                rawUrl = mainPlaylist,
+                label = hls.path("label").asText().ifBlank { "HLS" },
+                isHls = true,
+            )
+        }
+
+        val hlsSources = hls.path("sources")
+        if (hlsSources.isArray) {
+            hlsSources.forEach { source ->
+                // The host exposes separate audio-only entries in this array.
+                if (source.path("language").asText().isNotBlank()) return@forEach
+                val raw = source.path("file").asText().ifBlank { source.path("url").asText() }
+                if (raw.isBlank() || !raw.contains(".m3u8", ignoreCase = true)) return@forEach
+                addAbyssLink(
+                    links = links,
+                    pageUrl = pageUrl,
+                    streamHeaders = streamHeaders,
+                    rawUrl = raw,
+                    label = source.path("label").asText().ifBlank { "HLS" },
+                    isHls = true,
                 )
-                quality = Regex("""\d{3,4}""").find(sourceType)?.value?.toIntOrNull()
-                    ?: Qualities.Unknown.value
             }
-        }.takeIf { it.isNotEmpty() }
+        }
+
+        val mp4 = media.path("mp4")
+        val mp4Sources = mp4.path("sources")
+        if (mp4Sources.isArray) {
+            mp4Sources.forEach { source ->
+                if (!source.path("status").asBoolean(true)) return@forEach
+                val label = source.path("label").asText().ifBlank { "Video" }
+                val codec = source.path("codec").asText()
+                val displayLabel = if (codec.isBlank()) label else label + " " + codec
+
+                val file = source.path("file").asText()
+                val resolvedFile = if (file.isNotBlank()) {
+                    resolveAbyssUrl(pageUrl, file)?.let { appendMp4Extension(it) }
+                } else null
+
+                val base = source.path("url").asText()
+                val path = source.path("path").asText()
+                val direct = if (base.isNotBlank() && path.isNotBlank()) {
+                    base.trimEnd('/') + "/" + path.trimStart('/')
+                } else null
+
+                val streamUrl = resolvedFile
+                    ?: direct
+                    ?: soraAbyssUrl(source, mp4, datas)
+                    ?: return@forEach
+
+                addAbyssLink(
+                    links = links,
+                    pageUrl = pageUrl,
+                    streamHeaders = streamHeaders,
+                    rawUrl = streamUrl,
+                    label = displayLabel,
+                    isHls = false,
+                )
+            }
+        }
+
+        links.distinctBy { it.url }.takeIf { it.isNotEmpty() }
+            ?: throw IllegalStateException("Abyss media payload contained no playable HLS or MP4 sources")
     }.onFailure {
         val host = runCatching { URI(url).host }.getOrNull().orEmpty()
         ActivityLog.add("Abyss input=" + host + " failed: " + it.javaClass.simpleName + " " + it.message.orEmpty())
     }.getOrNull()
+
+    private suspend fun addAbyssLink(
+        links: MutableList<ExtractorLink>,
+        pageUrl: String,
+        streamHeaders: Map<String, String>,
+        rawUrl: String,
+        label: String,
+        isHls: Boolean,
+    ) {
+        val streamUrl = resolveAbyssUrl(pageUrl, rawUrl) ?: return
+        val linkType = if (isHls) ExtractorLinkType.M3U8 else INFER_TYPE
+        links += newExtractorLink(name, name + " - " + label, streamUrl, linkType) {
+            this.referer = pageUrl
+            this.headers = streamHeaders
+            quality = Regex("""(\d{3,4})p?""")
+                .find(label)?.groupValues?.get(1)?.toIntOrNull()
+                ?: Qualities.Unknown.value
+        }
+    }
+
+    private fun decodeAbyssDatas(encoded: String): JsonNode? {
+        val bytes = runCatching { Base64.decode(encoded, Base64.DEFAULT) }.getOrNull() ?: return null
+        val decoded = bytes.toString(Charsets.ISO_8859_1)
+        return runCatching { byseJson.readTree(decoded) }.getOrNull()
+    }
+
+    private fun decryptAbyssMedia(encrypted: String, datas: JsonNode): JsonNode? {
+        val userId = datas.path("user_id").asText().takeIf { it.isNotBlank() } ?: return null
+        val slug = datas.path("slug").asText().takeIf { it.isNotBlank() } ?: return null
+        val md5Id = datas.path("md5_id").asText().takeIf { it.isNotBlank() } ?: return null
+        val ciphertext = ByteArray(encrypted.length) { index -> encrypted[index].code.toByte() }
+        val plaintext = abyssAesCtr(ciphertext, userId + ":" + slug + ":" + md5Id) ?: return null
+        return runCatching { byseJson.readTree(plaintext.toString(Charsets.UTF_8)) }.getOrNull()
+    }
+
+    private fun abyssAesCtr(data: ByteArray, seed: String): ByteArray? = runCatching {
+        val firstDot = seed.indexOf('.')
+        val withoutDot = if (firstDot == -1) seed else seed.removeRange(firstDot, firstDot + 1)
+        val cleaned = withoutDot.replace(":", "").replace("-", "")
+        val source = if (cleaned.isNotEmpty() && cleaned.all { it.isDigit() }) {
+            ByteArray(seed.length) { index ->
+                val char = seed[index]
+                if (char.isDigit()) char.digitToInt().toByte() else char.code.toByte()
+            }
+        } else {
+            seed.toByteArray()
+        }
+
+        val digest = MessageDigest.getInstance("MD5").digest(source)
+        val hexChars = "0123456789abcdef"
+        val key = ByteArray(32) { index ->
+            val value = digest[index / 2].toInt() and 0xff
+            val hex = if (index % 2 == 0) value ushr 4 else value and 15
+            hexChars[hex].code.toByte()
+        }
+        Cipher.getInstance("AES/CTR/NoPadding").apply {
+            init(
+                Cipher.DECRYPT_MODE,
+                SecretKeySpec(key, "AES"),
+                IvParameterSpec(key.copyOfRange(0, 16)),
+            )
+        }.doFinal(data)
+    }.getOrNull()
+
+    private fun soraAbyssUrl(source: JsonNode, mp4: JsonNode, datas: JsonNode): String? {
+        val size = source.path("size").asText().takeIf { it.isNotBlank() } ?: return null
+        val resId = source.path("res_id").asText().takeIf { it.isNotBlank() } ?: return null
+        val sub = source.path("sub").asText().takeIf { it.isNotBlank() } ?: return null
+        val md5Id = datas.path("md5_id").asText().takeIf { it.isNotBlank() } ?: return null
+        val slug = datas.path("slug").asText().takeIf { it.isNotBlank() } ?: return null
+        val domains = mp4.path("domains")
+        if (!domains.isArray) return null
+        val domain = domains.firstOrNull { it.asText().contains(sub) }?.asText() ?: return null
+
+        val encryptedPath = abyssAesCtr(
+            ("/mp4/" + md5Id + "/" + resId + "/" + size + "?v=" + slug).toByteArray(Charsets.UTF_8),
+            size,
+        ) ?: return null
+        val first = Base64.encodeToString(encryptedPath, Base64.NO_WRAP).replace("=", "")
+        val token = Base64.encodeToString(first.toByteArray(Charsets.UTF_8), Base64.NO_WRAP).replace("=", "")
+        val origin = if (domain.startsWith("http", ignoreCase = true)) {
+            domain.trimEnd('/')
+        } else {
+            "https://" + domain
+        }
+        return origin + "/sora/" + size + "/" + token
+    }
+
+    private fun resolveAbyssUrl(base: String, raw: String): String? =
+        runCatching { URI(base).resolve(raw).toString() }.getOrNull()
+
+    private fun appendMp4Extension(url: String): String =
+        if (url.contains("ext=")) url else url + if (url.contains("?")) "&ext=.mp4" else "?ext=.mp4"
+
+    private fun legacyAbyssUrl(html: String): String? {
+        val encoded = Regex("""(?<![\w$])[\w$]+='([A-Za-z0-9+/=]{30,})_'""")
+            .find(html)?.groupValues?.get(1)
+        if (!encoded.isNullOrBlank()) {
+            val customAlphabet = "RB0fpH8ZEyVLkv7c2i6MAJ5u3IKFDxlS1NTsnGaqmXYdUrtzjwObCgQP94hoeW+/="
+            val standardAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+            val standard = encoded.map { char ->
+                val index = customAlphabet.indexOf(char)
+                if (index in 0 until 64) standardAlphabet[index] else '='
+            }.joinToString("")
+            val bytes = runCatching { Base64.decode(standard, Base64.DEFAULT) }.getOrNull()
+            val legacy = bytes?.toString(Charsets.UTF_8)?.let { runCatching { byseJson.readTree(it) }.getOrNull() }
+            val domain = legacy?.path("domain")?.asText().orEmpty()
+            val id = legacy?.path("id")?.asText().orEmpty()
+            if (domain.isNotBlank() && id.isNotBlank()) return "https://" + domain.trim('/') + "/" + id
+        }
+
+        val domain = Regex("""['"]domain['"]\s*:\s*['"]([^'"]+)['"]""")
+            .find(html)?.groupValues?.get(1) ?: return null
+        val id = Regex("""['"]id['"]\s*:\s*['"]([^'"]+)['"]""")
+            .find(html)?.groupValues?.get(1) ?: return null
+        return "https://" + domain.trim('/') + "/" + id
+    }
 }
 
 /** Direct player subdomain variant for pages that use player.abyssplayer.com. */
