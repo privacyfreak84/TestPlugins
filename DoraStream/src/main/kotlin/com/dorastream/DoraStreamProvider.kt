@@ -24,8 +24,12 @@ class DoraStreamProvider : Plugin() {
         // Restore the original provider's missing host extractors. DoraStream's own
         // Cloudflare, server-resolution and playback-fallback implementations stay intact.
         registerExtractorAPI(Abyass())
+        registerExtractorAPI(AbyassPlayer())
         registerExtractorAPI(ByseSX())
         registerExtractorAPI(ByseVepoin())
+        registerExtractorAPI(ByseSayeveum())
+        registerExtractorAPI(ByseRaguci())
+        registerExtractorAPI(ByseMfw09())
         registerExtractorAPI(Vtbe())
         registerExtractorAPI(Waaw())
         registerExtractorAPI(Wishfast())
