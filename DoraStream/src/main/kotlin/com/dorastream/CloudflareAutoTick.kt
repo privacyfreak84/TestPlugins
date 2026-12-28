@@ -76,9 +76,9 @@ class CloudflareAutoTick(
                 return@evaluateJavascript
             }
 
-            val viewScale = webView.scale.takeIf { it > 0f } ?: dpr
-            val px = x * viewScale
-            val py = y * viewScale
+            // JavaScript coordinates are CSS pixels; MotionEvent coordinates are Android view pixels.
+            val px = x * dpr
+            val py = y * dpr
             if (px < 0f || py < 0f || px > webView.width || py > webView.height) {
                 done(false)
                 return@evaluateJavascript
