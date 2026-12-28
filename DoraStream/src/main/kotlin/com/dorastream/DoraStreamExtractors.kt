@@ -10,6 +10,7 @@ import com.lagradost.cloudstream3.extractors.StreamSB
 import com.lagradost.cloudstream3.extractors.StreamWishExtractor
 import com.lagradost.cloudstream3.utils.ExtractorApi
 import com.lagradost.cloudstream3.utils.ExtractorLink
+import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.INFER_TYPE
 import com.lagradost.cloudstream3.utils.JsUnpacker
 import com.lagradost.cloudstream3.utils.Qualities
@@ -124,7 +125,11 @@ open class ByseSX : ExtractorApi() {
             val streamUrl = source.path("url").asText().takeIf { it.isNotBlank() } ?: return@mapNotNull null
             val sourceLabel = source.path("label").asText().ifBlank { name }
             val mimeType = source.path("mime_type").asText()
-            newExtractorLink(name, sourceLabel, streamUrl, INFER_TYPE) {
+            val linkType = if (
+                mimeType.contains("mpegurl", ignoreCase = true) ||
+                streamUrl.contains(".m3u8", ignoreCase = true)
+            ) ExtractorLinkType.M3U8 else INFER_TYPE
+            newExtractorLink(name, sourceLabel, streamUrl, linkType) {
                 this.referer = frameUrl
                 this.headers = sessionHeaders
                 quality = Regex("""\d{3,4}""").find(sourceLabel)?.value?.toIntOrNull()
@@ -230,8 +235,12 @@ open class ByseSX : ExtractorApi() {
     }
 
     private suspend fun postJson(url: String, body: String?, headers: Map<String, String>): JsonNode {
-        val requestBody = (body ?: "").toRequestBody("application/json".toMediaTypeOrNull())
-        val response = app.post(url, headers = headers, requestBody = requestBody)
+        val response = if (body == null) {
+            app.post(url, headers = headers)
+        } else {
+            val requestBody = body.toRequestBody("application/json".toMediaTypeOrNull())
+            app.post(url, headers = headers, requestBody = requestBody)
+        }
         return byseJson.readTree(response.text)
     }
 
