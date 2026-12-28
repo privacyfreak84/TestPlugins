@@ -75,46 +75,39 @@ object CloudflareHttp {
     private const val QUICK_TIMEOUT_MS = 15_000L
 
     /**
-     * Set when Cloudflare let the WebView in but still refuses the app's own requests with the
-     * same cookies. Asking again would only repeat the check, so pages then go through the WebView.
-     */
-    @Volatile
-    private var useWebView = false
-
-    /** Call when the session is cleared, so the faster direct route gets another chance. */
-    fun reset() {
-        useWebView = false
-    }
-
-    /**
      * @param checkUrl the page to run the check on. Passing it covers the whole site, so this can
      * be a plain list instead of an episode page with a video player in it.
-     * @throws ErrorLoadingException if the check isn't passed.
+     * @throws ErrorLoadingException if the check isn't passed. Never asks for more than one.
      */
     suspend fun load(url: String, form: Map<String, String>? = null, checkUrl: String): String {
-        if (!useWebView) {
+        if (!CloudflareSession.directRefused) {
             val direct = loadDirect(url, form)
             if (!direct.isChallenge) return direct.body
         }
 
-        repeat(2) {
-            CloudflareSolver.ensureReady(checkUrl)
-            if (!useWebView) {
+        while (true) {
+            val justChecked = CloudflareSolver.ensureReady(checkUrl)
+            if (!CloudflareSession.directRefused) {
                 val direct = loadDirect(url, form)
                 if (!direct.isChallenge) return direct.body
-                useWebView = true
+                ActivityLog.add("Cloudflare refuses the app itself, so pages now load through the WebView")
+                CloudflareSession.directRefused = true
             }
             val viaPage = CloudflareSolver.request(url, form?.let(::encodeForm))
-            if (viaPage != null && viaPage.code != 0 && !viaPage.isChallenge) return viaPage.body
-            // The page's own session has expired, or the page died. Check once more.
+            if (viaPage?.code == 0) throw ErrorLoadingException("Couldn't reach the site. Check the connection.")
+            if (viaPage != null && !viaPage.isChallenge) return viaPage.body
+
+            val reason = if (viaPage == null) "the page stopped answering" else "Cloudflare asked again"
+            ActivityLog.add("Could not load ${url.substringAfter("//").substringAfter("/")}: $reason")
             CloudflareSolver.discard()
+            // A check that was passed a moment ago and didn't help won't help a second time either.
+            if (justChecked) throw ErrorLoadingException("Cloudflare is still blocking this page.")
         }
-        throw ErrorLoadingException("Cloudflare is still blocking this page.")
     }
 
     /** If the site is blocking us, gets a check under way before anyone needs it. */
     suspend fun prepare(checkUrl: String) {
-        val blocked = try {
+        val blocked = CloudflareSession.directRefused || try {
             loadDirect(checkUrl, null).isChallenge
         } catch (_: IOException) {
             false
@@ -125,7 +118,7 @@ object CloudflareHttp {
     /** Like [load], but returns null instead of ever starting a check. */
     suspend fun loadWithoutCheck(url: String): String? = withTimeoutOrNull(QUICK_TIMEOUT_MS) {
         try {
-            val response = if (useWebView) CloudflareSolver.request(url, null) else loadDirect(url, null)
+            val response = if (CloudflareSession.directRefused) CloudflareSolver.request(url, null) else loadDirect(url, null)
             response?.takeIf { it.code in 200..299 && !it.isChallenge }?.body
         } catch (_: IOException) {
             null

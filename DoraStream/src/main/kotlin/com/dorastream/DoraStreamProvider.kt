@@ -12,6 +12,7 @@ import kotlinx.coroutines.launch
 @CloudstreamPlugin
 class DoraStreamProvider : Plugin() {
     override fun load(context: Context) {
+        ActivityLog.init(context)
         CloudflareSession.init(context)
         SavedPages.init(context)
         AudioLanguage.init(context)

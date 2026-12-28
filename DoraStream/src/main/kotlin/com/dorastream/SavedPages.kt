@@ -55,6 +55,9 @@ object SavedPages {
         return body
     }
 
+    /** A newer copy of [url] if one can be had without a check, or null. */
+    suspend fun reload(url: String): String? = refresh(url)
+
     /** Makes the next [load] try for a newer copy, for when a saved page led nowhere. */
     suspend fun expire(url: String, freshMs: Long) = withContext(Dispatchers.IO) {
         fileFor(url)?.takeIf { it.exists() }?.setLastModified(System.currentTimeMillis() - freshMs)

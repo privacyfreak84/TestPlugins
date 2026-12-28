@@ -5,10 +5,17 @@ import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.loadExtractor
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
@@ -209,62 +216,79 @@ class DoraStream : MainAPI() {
     ): Boolean {
         val document = getDocument(data, LINKS_FRESH_MS)
         prefetchNextEpisodes(document, data)
+        val servers = parseServers(document)
+        var results = resolveAll(servers, data, subtitleCallback, callback)
 
-        // Every server (sub + each dub language) is exposed as
-        // data-embed-id="base64(label):base64(full iframe url)" on a <span>.
-        // The label text itself always ends in "sub" or "dub" - no need for
-        // a wrapping container to tell them apart.
-        val entries = document.select("span[data-embed-id]").mapNotNull { span ->
-            val parts = span.attr("data-embed-id").split(":")
-            if (parts.size != 2) return@mapNotNull null
-            val label = runCatching { decodeBase64(parts[0]) }.getOrNull()?.trim()
-            val embedUrl = runCatching { decodeBase64(parts[1]) }.getOrNull()
-            if (embedUrl.isNullOrBlank()) null else label to embedUrl
+        if (results.none { it.links > 0 }) {
+            // A saved page can list servers the site has replaced since.
+            val newer = SavedPages.reload(data)?.let { parseServers(Jsoup.parse(it, data)) }.orEmpty()
+            if (newer.isNotEmpty() && newer != servers) {
+                results = resolveAll(newer, data, subtitleCallback, callback)
+            }
         }
+        if (results.any { it.links > 0 }) return true
 
-        if (entries.isEmpty()) return false
-        val foundLink = AtomicBoolean(false)
+        val problems = results.map { it.describe() }.ifEmpty { listOf("The page lists no servers") }
+        ActivityLog.add("No links for ${data.trimEnd('/').substringAfterLast('/')}: ${problems.joinToString("; ")}")
+        SavedPages.expire(data, LINKS_FRESH_MS)
+        if (!isCasting) fallbackScope.launch { SitePlayer.offer(data, problems) }
+        return false
+    }
 
-        // Resolving each server used to happen one at a time - if a title
-        // has 5+ sub/dub servers, that's 5+ sequential embed-page fetches
-        // stacked up before playback could start. Resolving them all
-        // concurrently instead means total wait time is roughly the
-        // slowest single source, not the sum of all of them.
-        coroutineScope {
-            entries.map { (label, embedUrl) ->
-                async {
-                    loadExtractor(embedUrl, data, subtitleCallback) { link ->
-                        val warning = kotlinx.coroutines.runBlocking { codecWarningSuffix(link) }
-                        val suffix = buildString {
-                            if (!label.isNullOrBlank()) append(" - $label")
-                            append(warning)
+    private class ServerResult(val server: Server, val links: Int, val handled: Boolean) {
+        fun describe() = when {
+            links > 0 -> "${server.label}: $links links"
+            handled -> "${server.label}: its handler found nothing"
+            else -> "${server.label}: no installed extension can open ${hostOf(server.url)}"
+        }
+    }
+
+    // All servers at once, so the wait is the slowest one and not the sum. Each keeps its own
+    // failures to itself: one broken server must not take the working ones down with it.
+    private suspend fun resolveAll(
+        servers: List<Server>,
+        referer: String,
+        subtitleCallback: (SubtitleFile) -> Unit,
+        callback: (ExtractorLink) -> Unit,
+    ): List<ServerResult> = coroutineScope {
+        servers.map { server ->
+            async {
+                val links = AtomicInteger()
+                var handled = false
+                for (address in server.candidates) {
+                    try {
+                        val opened = loadExtractor(address, referer, subtitleCallback) { link ->
+                            links.incrementAndGet()
+                            callback(rename(link, server.label))
                         }
-                        val renamed = if (suffix.isEmpty()) {
-                            link
-                        } else {
-                            @Suppress("DEPRECATION")
-                            ExtractorLink(
-                                source = link.source,
-                                name = "${link.name}$suffix",
-                                url = link.url,
-                                referer = link.referer,
-                                quality = link.quality,
-                                headers = link.headers,
-                                extractorData = link.extractorData,
-                                type = link.type,
-                                audioTracks = link.audioTracks
-                            )
-                        }
-                        foundLink.set(true)
-                        callback(renamed)
+                        handled = handled || opened
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        handled = true
+                        ActivityLog.add("${server.label} failed: ${e.javaClass.simpleName} ${e.message.orEmpty()}")
                     }
+                    if (links.get() > 0) break
                 }
-            }.awaitAll()
-        }
+                ServerResult(server, links.get(), handled)
+            }
+        }.awaitAll()
+    }
 
-        // The servers on a saved page may have been replaced since.
-        if (!foundLink.get()) SavedPages.expire(data, LINKS_FRESH_MS)
-        return true
+    private fun rename(link: ExtractorLink, label: String): ExtractorLink {
+        val warning = runBlocking { withTimeoutOrNull(CODEC_CHECK_MS) { codecWarningSuffix(link) } }.orEmpty()
+        @Suppress("DEPRECATION")
+        return ExtractorLink(
+            source = link.source,
+            name = "${link.name} - $label$warning",
+            url = link.url,
+            referer = link.referer,
+            quality = link.quality,
+            headers = link.headers,
+            extractorData = link.extractorData,
+            type = link.type,
+            audioTracks = link.audioTracks
+        )
     }
 
     /** Has the next few episodes ready before they're wanted, while Cloudflare is still letting us in. */
@@ -298,14 +322,14 @@ class DoraStream : MainAPI() {
         return if (hasAv1 && !hasH264) " [AV1 - may not play on some TVs]" else ""
     }
 
-    private fun decodeBase64(input: String): String {
-        return String(android.util.Base64.decode(input, android.util.Base64.DEFAULT))
-    }
+    // Outlives loadLinks, which has to return before the app closes its player.
+    private val fallbackScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     private companion object {
         const val REQUEST_TIMEOUT_MS = 480_000L
         const val LIST_FRESH_MS = 3 * SavedPages.HOUR_MS
         const val LINKS_FRESH_MS = 24 * SavedPages.HOUR_MS
         const val PREFETCH_EPISODES = 5
+        const val CODEC_CHECK_MS = 8_000L
     }
 }
