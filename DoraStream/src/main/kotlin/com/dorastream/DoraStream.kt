@@ -317,6 +317,15 @@ class DoraStream : MainAPI() {
         val document = getWatchPage(data, LINKS_FRESH_MS)
         prefetchNextEpisodes(document, data)
         val servers = parseServers(document)
+        if (!isCasting && CloudflareSession.manualBysePlayer) {
+            val byseServers = servers.filter(::isByseServer)
+            if (byseServers.isNotEmpty()) {
+                ActivityLog.add("Byse: opening its WebView for manual human verification")
+                fallbackScope.launch { SitePlayer.offerManualByse(data, byseServers) }
+                return false
+            }
+            ActivityLog.add("Byse manual verification is enabled, but this page lists no Byse server")
+        }
         var results = resolveAll(servers, data, subtitleCallback, callback)
 
         if (results.none { it.links > 0 }) {
