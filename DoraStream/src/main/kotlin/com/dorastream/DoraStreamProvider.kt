@@ -4,7 +4,7 @@ import android.content.Context
 import com.lagradost.cloudstream3.plugins.CloudstreamPlugin
 import com.lagradost.cloudstream3.plugins.Plugin
 import com.lagradost.cloudstream3.extractors.FileMoon
-import com.lagradost.cloudstream3.extractors.FileMoonIn
+
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -30,7 +30,7 @@ class DoraStreamProvider : Plugin() {
         registerExtractorAPI(Waaw())
         registerExtractorAPI(Wishfast())
         registerExtractorAPI(FileMoon())
-        registerExtractorAPI(FileMoonIn())
+        registerExtractorAPI(FileMoonIN())
         openSettings = { DoraStreamSettings.show(it, site) }
         if (CloudflareSession.earlyCheck && CloudflareSession.usedRecently) startCheckEarly(site)
     }

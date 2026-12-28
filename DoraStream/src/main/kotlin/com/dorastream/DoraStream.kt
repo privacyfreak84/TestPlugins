@@ -199,6 +199,15 @@ class DoraStream : MainAPI() {
         // all present in one shot).
         val episodeElements = document.select(".episode-list-item")
         val headers = posterHeaders(mainUrl)
+        // The watch page's inline episode list has no artwork. The parent series page carries
+        // episode cards and images, so enrich only the existing entries from one cached request.
+        val episodePosters = if (episodeElements.any { it.selectFirst("img") == null }) {
+            val seriesUrl = document.selectFirst(".anime-data h4 a")?.attr("href")
+                ?.takeIf { it.isNotBlank() }?.let(::fixUrl)
+            seriesUrl?.let { loadEpisodePosters(it) }.orEmpty()
+        } else {
+            emptyMap()
+        }
 
         if (episodeElements.isEmpty()) {
             // No episode list => movie / special / short movie, the watch
@@ -225,6 +234,7 @@ class DoraStream : MainAPI() {
             val epTitle = ep.selectFirst(".episode-list-item-title")?.text()?.trim()
 
             val episodePoster = ep.selectFirst("img")?.extractImageUrl()
+                ?: episodePosters[epUrl]
                 ?: ep.attr("data-thumbnail").takeIf { it.isNotBlank() }?.let(::finishImageUrl)
 
             newEpisode(epUrl) {
@@ -246,6 +256,26 @@ class DoraStream : MainAPI() {
             rating?.toDoubleOrNull()?.let { score = Score.from10(it) }
             addEpisodes(DubStatus.Subbed, episodes)
         }
+    }
+
+    /** Gets episode artwork from the series page without changing the inline episode list. */
+    private suspend fun loadEpisodePosters(seriesUrl: String): Map<String, String> {
+        val seriesDocument = try {
+            getDocument(seriesUrl, LIST_FRESH_MS)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            ActivityLog.add("Could not load episode thumbnails: ${e.javaClass.simpleName}")
+            return emptyMap()
+        }
+
+        val cards = seriesDocument.select("#episodeGrid a[href*=/watch/]")
+            .ifEmpty { seriesDocument.select("#seasonContent a[href*=/watch/]") }
+        return cards.mapNotNull { card ->
+            val episodeUrl = fixUrl(card.attr("href"))
+            val poster = card.selectFirst("img")?.extractImageUrl()
+            if (episodeUrl.isBlank() || poster.isNullOrBlank()) null else episodeUrl to poster
+        }.toMap()
     }
 
     override suspend fun loadLinks(

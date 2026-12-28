@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.app
+import com.lagradost.cloudstream3.extractors.Filesim
 import com.lagradost.cloudstream3.extractors.StreamSB
 import com.lagradost.cloudstream3.extractors.StreamWishExtractor
 import com.lagradost.cloudstream3.utils.ExtractorApi
@@ -169,8 +170,8 @@ open class ByseSX : ExtractorApi() {
             val codec = source.path("codec").asText()
             val label = listOf(name, sourceType, codec).filter { it.isNotBlank() }.joinToString(" ")
             newExtractorLink(name, label, streamUrl, INFER_TYPE) {
-                referer = frameUrl
-                headers = sessionHeaders
+                this.referer = frameUrl
+                this.headers = sessionHeaders
                 quality = Regex("""\d{3,4}""").find(sourceType)?.value?.toIntOrNull()
                     ?: Qualities.Unknown.value
             }
@@ -334,8 +335,8 @@ class Abyass : ExtractorApi() {
             val sourceType = source.path("type").asText()
             val codec = source.path("codec").asText()
             newExtractorLink(name, "$name [$codec] $sourceType", streamUrl, INFER_TYPE) {
-                referer = "https://playhydrax.com/"
-                headers = mapOf("Referer" to "https://playhydrax.com/", "Origin" to "https://playhydrax.com")
+                this.referer = "https://playhydrax.com/"
+                this.headers = mapOf("Referer" to "https://playhydrax.com/", "Origin" to "https://playhydrax.com")
                 quality = Regex("""\d{3,4}""").find(sourceType)?.value?.toIntOrNull()
                     ?: Qualities.Unknown.value
             }
@@ -364,6 +365,12 @@ class Vtbe : ExtractorApi() {
             quality = Qualities.Unknown.value
         })
     }
+}
+
+/** The original FileMoon-in alias used Filesim's extractor implementation. */
+class FileMoonIN : Filesim() {
+    override val mainUrl = "https://filemoon.in"
+    override val name = "FileMoonSx"
 }
 
 /** The original waaw host is an additional StreamSB domain. */
