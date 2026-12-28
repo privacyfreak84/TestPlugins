@@ -231,7 +231,7 @@ class DoraStream : MainAPI() {
         val problems = results.map { it.describe() }.ifEmpty { listOf("The page lists no servers") }
         ActivityLog.add("No links for ${data.trimEnd('/').substringAfterLast('/')}: ${problems.joinToString("; ")}")
         SavedPages.expire(data, LINKS_FRESH_MS)
-        if (!isCasting) fallbackScope.launch { SitePlayer.offer(data, problems) }
+        if (!isCasting) fallbackScope.launch { SitePlayer.offer(data, results.map { it.server }, problems) }
         return false
     }
 
