@@ -80,7 +80,7 @@ object DoraStreamSettings {
                 CloudflareSession.alwaysUseSitePlayer = !CloudflareSession.alwaysUseSitePlayer
                 show(activity, site)
             },
-            "Byse manual verification: ${if (CloudflareSession.manualBysePlayer) "use Byse's web player" else "automatic extractor"}" to {
+            "Byse browser fallback: ${if (CloudflareSession.manualBysePlayer) "on" else "off"}" to {
                 CloudflareSession.manualBysePlayer = !CloudflareSession.manualBysePlayer
                 show(activity, site)
             },
