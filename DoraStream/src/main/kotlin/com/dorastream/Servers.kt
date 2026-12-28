@@ -55,6 +55,20 @@ private fun toAddress(value: String): String? {
 private fun decode(value: String): String? =
     runCatching { String(Base64.decode(value, Base64.DEFAULT), Charsets.UTF_8) }.getOrNull()
 
+/** Recognises Byse servers from their assigned embed host or the decoded server label. */
+fun isByseServer(server: Server): Boolean {
+    val host = hostOf(server.url).lowercase().removePrefix("www.")
+    val knownHosts = setOf(
+        "byse.sx",
+        "bysevepoin.com",
+        "bysesayeveum.com",
+        "byseraguci.com",
+        "mfw09.org",
+    )
+    return server.label.contains("byse", ignoreCase = true) ||
+        knownHosts.any { host == it || host.endsWith(".$it") }
+}
+
 /** True for an episode or movie page that arrived whole, including one with no servers yet. */
 fun isWatchPage(document: Document): Boolean =
     document.selectFirst(".anime-data h4 a, [data-embed-id], .episode-list-item") != null

@@ -327,6 +327,33 @@ class SitePlayer(
             Unit
         }
 
+        /**
+         * Opens only the failed Byse embed in a real WebView, where the person can complete its
+         * checkbox challenge. The existing playlist capture then hands the stream to CloudStream.
+         */
+        suspend fun offerManualByse(
+            episodeUrl: String,
+            servers: List<Server>,
+        ) = withContext(Dispatchers.Main) {
+            delay(SETTLE_MS)
+            val activity = CommonActivity.activity?.takeIf { !it.isFinishing && !it.isDestroyed }
+                ?: return@withContext
+            if (isPlayerOpen(activity)) return@withContext
+
+            AlertDialog.Builder(activity)
+                .setTitle("Byse needs browser verification")
+                .setMessage(
+                    "Open Byse in its own player, complete the human-verification checkbox, and press Play. " +
+                        "When DoraStream detects the video stream, tap Normal player to send it back to CloudStream."
+                )
+                .setPositiveButton("Open Byse") { _, _ ->
+                    SitePlayer(activity, episodeUrl, servers).show()
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+            Unit
+        }
+
         private fun isPlayerOpen(activity: Activity): Boolean {
             @SuppressLint("DiscouragedApi")
             val id = activity.resources.getIdentifier("player_view", "id", activity.packageName)
