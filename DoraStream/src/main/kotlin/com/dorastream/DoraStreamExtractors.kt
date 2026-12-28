@@ -176,8 +176,8 @@ open class ByseSX : ExtractorApi() {
                 streamUrl.contains(".m3u8", ignoreCase = true)
             ) ExtractorLinkType.M3U8 else INFER_TYPE
             newExtractorLink(name, sourceLabel, streamUrl, linkType) {
-                referer = frameBase
-                headers = streamHeaders
+                this.referer = frameBase
+                this.headers = streamHeaders
                 quality = Regex("""\d{3,4}""")
                     .find(sourceQuality + " " + sourceLabel)?.value?.toIntOrNull()
                     ?: source.path("height").asInt(Qualities.Unknown.value)
@@ -408,8 +408,8 @@ open class Abyass : ExtractorApi() {
             val sourceType = source.path("type").asText()
             val codec = source.path("codec").asText()
             newExtractorLink(name, name + " [" + codec + "] " + sourceType, streamUrl, INFER_TYPE) {
-                referer = pageUrl
-                headers = mapOf(
+                this.referer = pageUrl
+                this.headers = mapOf(
                     "User-Agent" to ABYSS_USER_AGENT,
                     "Referer" to pageUrl,
                     "Origin" to playerOrigin,
