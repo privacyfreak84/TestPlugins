@@ -1,5 +1,5 @@
 // The app only offers an update when this number goes up.
-version = 6
+version = 7
 
 cloudstream {
     authors     = listOf("Dorara")
