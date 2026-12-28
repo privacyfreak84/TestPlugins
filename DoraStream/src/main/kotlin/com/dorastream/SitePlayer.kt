@@ -23,6 +23,7 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import com.lagradost.cloudstream3.CommonActivity
 import java.io.ByteArrayInputStream
 import kotlinx.coroutines.Dispatchers
@@ -46,8 +47,14 @@ class SitePlayer(
     private val webView = WebView(activity)
     private lateinit var bar: View
     private lateinit var status: TextView
+    private lateinit var normalPlayer: View
+    private var found: FoundStream? = null
+    private var userAgent = ""
     private var custom: View? = null
     private var alive = true
+
+    // Also read from a background thread.
+    @Volatile
     private var startedAt = 0L
     private var progress = 0
     private var errorsLogged = 0
@@ -107,6 +114,7 @@ class SitePlayer(
         }
         // The player runs in a frame from another address. Without this its cookies are dropped,
         // its requests fail, and all that is left of it is an empty black page.
+        userAgent = webView.settings.userAgentString.orEmpty()
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
         webView.setBackgroundColor(Color.BLACK)
@@ -121,6 +129,8 @@ class SitePlayer(
             setPadding(dp(16), dp(8), dp(16), dp(8))
             setBackgroundColor(0xB0000000.toInt())
             addView(status, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            normalPlayer = button("Normal player") { useNormalPlayer() }.apply { visibility = View.GONE }
+            addView(normalPlayer)
             if (servers.size > 1) addView(button("Other server") { open((current + 1) % servers.size) })
             addView(button("Reload") { open(current) })
             addView(button("Close") { cancel() })
@@ -138,6 +148,8 @@ class SitePlayer(
         startedAt = SystemClock.elapsedRealtime()
         progress = 0
         errorsLogged = 0
+        found = null
+        normalPlayer.visibility = View.GONE
         val chosen = server
         val target = if (chosen == null || onEpisodePage) episodeUrl else chosen.url
         pageHost = hostOf(target)
@@ -152,7 +164,33 @@ class SitePlayer(
         val name = server?.label ?: "episode page"
         val seconds = (SystemClock.elapsedRealtime() - startedAt) / 1000
         val hint = if (isTv) "Put the pointer on the play button and press OK. Back closes." else "Tap the play button."
-        status.text = if (progress < 100) "$name: loading $progress% (${seconds}s)" else "$name: $hint"
+        status.text = if (found != null) {
+            "$name: video found. \"Normal player\" plays it in CloudStream instead."
+        } else if (progress < 100) {
+            "$name: loading $progress% (${seconds}s)"
+        } else {
+            "$name: $hint"
+        }
+    }
+
+    /** Remembers the first playlist, which lists every quality and language; later ones are parts of it. */
+    private fun onPlaylist(url: String, sent: Map<String, String>) {
+        if (!alive || found != null) return
+        val headers = sent.filterKeys { it.equals("Referer", true) || it.equals("Origin", true) }.toMutableMap()
+        headers["User-Agent"] = userAgent
+        CookieManager.getInstance().getCookie(url)?.takeIf { it.isNotBlank() }?.let { headers["Cookie"] = it }
+        found = FoundStream(server?.label ?: "site", url, headers)
+        ActivityLog.add("Site player: found the stream at ${hostOf(url)}")
+        normalPlayer.visibility = View.VISIBLE
+        showStatus()
+        onRemoteUsed()
+    }
+
+    private fun useNormalPlayer() {
+        FoundStreams.put(episodeUrl, found ?: return)
+        close()
+        val text = "Ready. Press play on this episode again."
+        Toast.makeText(activity.applicationContext, text, Toast.LENGTH_LONG).show()
     }
 
     // The controls stay up while anything is loading, so a slow start never looks like a dead one.
@@ -189,6 +227,11 @@ class SitePlayer(
         override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
             val uri = request?.url ?: return null
             val host = uri.host.orEmpty()
+            if (FoundStreams.isPlaylist(uri.path)) {
+                val opened = startedAt
+                val headers = request.requestHeaders.orEmpty()
+                root.post { if (opened == startedAt) onPlaylist(uri.toString(), headers) }
+            }
             val decoration = isSameSite(host, hostOf(episodeUrl)) && uri.path.orEmpty().startsWith("/wp-content/uploads/") ||
                 isSameSite(host, "gravatar.com")
             if (request.isForMainFrame || !decoration) return null

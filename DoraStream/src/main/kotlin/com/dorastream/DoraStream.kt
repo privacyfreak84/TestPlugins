@@ -2,7 +2,9 @@ package com.dorastream
 
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.ExtractorLink
+import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.loadExtractor
+import com.lagradost.cloudstream3.utils.newExtractorLink
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
 import java.util.concurrent.atomic.AtomicInteger
@@ -214,6 +216,16 @@ class DoraStream : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
+        FoundStreams.take(data)?.let { stream ->
+            callback(
+                newExtractorLink(name, "${stream.label} (host's player)", stream.url, ExtractorLinkType.M3U8) {
+                    referer = stream.headers.entries.firstOrNull { it.key.equals("Referer", true) }?.value.orEmpty()
+                    headers = stream.headers
+                }
+            )
+            return true
+        }
+
         val document = getDocument(data, LINKS_FRESH_MS)
         prefetchNextEpisodes(document, data)
         val servers = parseServers(document)
