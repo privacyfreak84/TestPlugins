@@ -2,7 +2,6 @@ package com.dorastream
 
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
-import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.extractors.Filesim
 import com.lagradost.cloudstream3.extractors.StreamSB
@@ -363,7 +362,7 @@ open class Abyass : ExtractorApi() {
         val pageHeaders = mapOf(
             "User-Agent" to ABYSS_USER_AGENT,
             "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            "Referer" to pageUrl,
+            "Referer" to (referer?.takeIf { it.isNotBlank() } ?: url),
             "Origin" to playerOrigin,
         )
 
