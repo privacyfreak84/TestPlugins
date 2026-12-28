@@ -82,6 +82,19 @@ jobs:
             inspection/cfr/com/DoraBash inspection/cfr/com/phisher98/extractors/hosts \
             > inspection/cfr-feature-hits.txt || true
 
+      - name: Decompile classes with Vineflower
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 \
+            https://repo.maven.apache.org/maven2/org/vineflower/vineflower/1.11.1/vineflower-1.11.1.jar \
+            --output /tmp/vineflower.jar
+          mkdir -p inspection/vineflower
+          java -jar /tmp/vineflower.jar /tmp/dorabash.jar inspection/vineflower
+          find inspection/vineflower -type f | sort > inspection/vineflower-files.txt
+          grep -RniE 'class ByseSX|class Abyass|class Vtbe|captcha/verify|/playback' \
+            inspection/vineflower > inspection/vineflower-feature-hits.txt || true
+
       - name: Upload decompiled source
         uses: actions/upload-artifact@v4
         with:
