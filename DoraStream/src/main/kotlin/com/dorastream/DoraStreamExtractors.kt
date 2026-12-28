@@ -212,7 +212,7 @@ open class ByseSX : ExtractorApi() {
     private fun createInitialFingerprint(): ByseFingerprint {
         fun randomId(): String = buildString {
             repeat(16) {
-                append(Random.nextInt(0, 256).toString(16).padStart(2, '0'))
+                append(Random.Default.nextInt(0, 256).toString(16).padStart(2, '0'))
             }
         }
 
