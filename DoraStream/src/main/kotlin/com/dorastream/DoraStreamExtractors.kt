@@ -102,8 +102,7 @@ open class ByseSX : ExtractorApi() {
                 "confidence" to attestation.path("confidence").asDouble(1.0),
             )
         )
-        // The parent embed header is introduced only after attestation, matching the
-        // current player handshake. Sending it during the challenge request can trigger 403.
+        // The current player handshake introduces the parent embed header only after attestation.
         headers["X-Embed-Parent"] = url
         headers["Cookie"] = "byse_viewer_id=" + viewerId + "; byse_device_id=" + deviceId
 
