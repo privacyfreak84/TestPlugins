@@ -6,44 +6,73 @@ import android.app.AlertDialog
 import android.app.Application
 import android.graphics.Color
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
+import android.webkit.ConsoleMessage
+import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.TextView
 import com.lagradost.cloudstream3.CommonActivity
+import java.io.ByteArrayInputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 
 /**
- * Plays an episode with the site's own player, the way a browser would. Slower to start than a
- * normal link and it has the site's ads, but it works whenever the site itself does, no matter
- * which video host the site moves to or what the host changes.
+ * Plays an episode in the video host's own player, the way a browser would. That covers hosts no
+ * installed extension can open, and hosts that want a person to press a button first.
  */
 @SuppressLint("SetJavaScriptEnabled")
-class SitePlayer(activity: Activity, private val episodeUrl: String) : PointerDialog(activity) {
+class SitePlayer(
+    activity: Activity,
+    private val episodeUrl: String,
+    servers: List<Server>,
+) : PointerDialog(activity) {
+    // Hosts that open on their own come first: the episode page around the others is slow on a TV.
+    private val servers = servers.sortedBy { needsEpisodePage(it) }
+    private var current = 0
     private val webView = WebView(activity)
     private lateinit var bar: View
+    private lateinit var status: TextView
     private var custom: View? = null
     private var alive = true
-    private val siteHost = hostOf(episodeUrl)
+    private var startedAt = 0L
+    private var progress = 0
+    private var errorsLogged = 0
+
+    // Read from a background thread.
+    @Volatile
+    private var pageHost = ""
+
+    private val server: Server? get() = servers.getOrNull(current)
+    private val onEpisodePage: Boolean get() = server?.let(::needsEpisodePage) ?: true
 
     private val hideControls = Runnable {
         bar.visibility = View.GONE
         showPointer(false)
     }
 
-    private val fillLoop = object : Runnable {
+    private val tick = object : Runnable {
         override fun run() {
             if (!alive) return
-            webView.evaluateJavascript(SitePlayerScripts.FILL_SCREEN, null)
-            root.postDelayed(this, FILL_EVERY_MS)
+            if (onEpisodePage) {
+                server?.let { webView.evaluateJavascript(SitePlayerScripts.selectServer(it.url), null) }
+                webView.evaluateJavascript(SitePlayerScripts.FILL_SCREEN, null)
+            }
+            showStatus()
+            root.postDelayed(this, TICK_MS)
         }
     }
 
@@ -67,6 +96,7 @@ class SitePlayer(activity: Activity, private val episodeUrl: String) : PointerDi
     }
 
     override fun buildContent() {
+        window?.addFlags(WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED)
         val match = ViewGroup.LayoutParams.MATCH_PARENT
         webView.settings.apply {
             javaScriptEnabled = true
@@ -75,35 +105,61 @@ class SitePlayer(activity: Activity, private val episodeUrl: String) : PointerDi
             // The check was passed with this User-Agent, and its cookies only count together with it.
             if (CloudflareSession.userAgent.isNotEmpty()) userAgentString = CloudflareSession.userAgent
         }
+        // The player runs in a frame from another address. Without this its cookies are dropped,
+        // its requests fail, and all that is left of it is an empty black page.
+        CookieManager.getInstance().setAcceptCookie(true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
         webView.setBackgroundColor(Color.BLACK)
         webView.webViewClient = Client()
         webView.webChromeClient = Chrome()
         root.addView(webView, FrameLayout.LayoutParams(match, match))
 
+        status = label("", 13f, Color.WHITE)
         bar = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(16), dp(8), dp(16), dp(8))
             setBackgroundColor(0xB0000000.toInt())
-            val text = if (isTv) "Arrows move the pointer, OK taps, Back closes" else "Playing from the site"
-            addView(label(text, 13f, Color.LTGRAY), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            addView(button("Other server") { webView.evaluateJavascript(SitePlayerScripts.NEXT_SERVER, null) })
+            addView(status, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            if (servers.size > 1) addView(button("Other server") { open((current + 1) % servers.size) })
+            addView(button("Reload") { open(current) })
             addView(button("Close") { cancel() })
         }
         root.addView(bar, FrameLayout.LayoutParams(match, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
 
         activity.application.registerActivityLifecycleCallbacks(lifecycle)
         setOnDismissListener { release() }
-        CloudflareSession.restoreToWebView(episodeUrl)
-        webView.loadUrl(episodeUrl)
-        root.postDelayed(fillLoop, FILL_EVERY_MS)
-        if (isTv) root.postDelayed(hideControls, CONTROLS_MS)
+        open(0)
+        root.postDelayed(tick, TICK_MS)
     }
 
+    private fun open(index: Int) {
+        current = index
+        startedAt = SystemClock.elapsedRealtime()
+        progress = 0
+        errorsLogged = 0
+        val chosen = server
+        val target = if (chosen == null || onEpisodePage) episodeUrl else chosen.url
+        pageHost = hostOf(target)
+        ActivityLog.add("Site player: opening ${chosen?.label ?: "the episode page"} at $pageHost")
+        if (target == episodeUrl) CloudflareSession.restoreToWebView(episodeUrl)
+        webView.loadUrl(target, mapOf("Referer" to episodeUrl))
+        onRemoteUsed()
+        showStatus()
+    }
+
+    private fun showStatus() {
+        val name = server?.label ?: "episode page"
+        val seconds = (SystemClock.elapsedRealtime() - startedAt) / 1000
+        val hint = if (isTv) "Put the pointer on the play button and press OK. Back closes." else "Tap the play button."
+        status.text = if (progress < 100) "$name: loading $progress% (${seconds}s)" else "$name: $hint"
+    }
+
+    // The controls stay up while anything is loading, so a slow start never looks like a dead one.
     override fun onRemoteUsed() {
         bar.visibility = View.VISIBLE
         root.removeCallbacks(hideControls)
-        root.postDelayed(hideControls, CONTROLS_MS)
+        if (progress >= 100) root.postDelayed(hideControls, CONTROLS_MS)
     }
 
     override fun scrollPage(pixels: Int) = Unit
@@ -112,17 +168,41 @@ class SitePlayer(activity: Activity, private val episodeUrl: String) : PointerDi
         if (!alive) return
         alive = false
         activity.application.unregisterActivityLifecycleCallbacks(lifecycle)
-        root.removeCallbacks(fillLoop)
+        root.removeCallbacks(tick)
         root.removeCallbacks(hideControls)
         root.removeView(webView)
         runCatching { webView.destroy() }
+    }
+
+    private fun logProblem(message: String) {
+        if (errorsLogged++ < MAX_ERRORS) ActivityLog.add("Site player: ${message.take(160)}")
     }
 
     private inner class Client : WebViewClient() {
         // Ads try to send the whole window elsewhere. The player itself lives in a frame.
         override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
             val target = request ?: return true
-            return target.isForMainFrame && !isSameSite(target.url.host.orEmpty(), siteHost)
+            return target.isForMainFrame && !isSameSite(target.url.host.orEmpty(), pageHost)
+        }
+
+        // On the episode page only the player matters. The host's own files are never touched.
+        override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+            val uri = request?.url ?: return null
+            val host = uri.host.orEmpty()
+            val decoration = isSameSite(host, hostOf(episodeUrl)) && uri.path.orEmpty().startsWith("/wp-content/uploads/") ||
+                isSameSite(host, "gravatar.com")
+            if (request.isForMainFrame || !decoration) return null
+            return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+        }
+
+        override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+            if (request?.isForMainFrame == true) logProblem("page failed to load: ${error?.description}")
+        }
+
+        override fun onReceivedHttpError(view: WebView?, request: WebResourceRequest?, response: WebResourceResponse?) {
+            val uri = request?.url ?: return
+            val isApi = "/api/" in uri.path.orEmpty()
+            if (request.isForMainFrame || isApi) logProblem("error ${response?.statusCode} from ${uri.host}${uri.path}")
         }
 
         override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
@@ -132,8 +212,24 @@ class SitePlayer(activity: Activity, private val episodeUrl: String) : PointerDi
         }
     }
 
-    /** Lets the player's own full-screen button work. */
     private inner class Chrome : WebChromeClient() {
+        override fun onProgressChanged(view: WebView?, newProgress: Int) {
+            val justFinished = newProgress >= 100 && progress < 100
+            progress = newProgress
+            showStatus()
+            if (justFinished) {
+                val seconds = (SystemClock.elapsedRealtime() - startedAt) / 1000
+                ActivityLog.add("Site player: page loaded in ${seconds}s")
+                onRemoteUsed()
+            }
+        }
+
+        override fun onConsoleMessage(message: ConsoleMessage?): Boolean {
+            if (message?.messageLevel() == ConsoleMessage.MessageLevel.ERROR) logProblem(message.message().orEmpty())
+            return true
+        }
+
+        // Lets the player's own full-screen button work.
         override fun onShowCustomView(view: View, callback: CustomViewCallback?) {
             onHideCustomView()
             custom = view
@@ -148,24 +244,41 @@ class SitePlayer(activity: Activity, private val episodeUrl: String) : PointerDi
     }
 
     companion object {
-        private const val FILL_EVERY_MS = 1_500L
+        private const val TICK_MS = 1_000L
         private const val CONTROLS_MS = 6_000L
+        private const val MAX_ERRORS = 4
 
         /** Long enough for the app to have closed its own player after finding no links. */
         private const val SETTLE_MS = 1_500L
 
+        /** Abyss refuses to open outside the page it belongs to. */
+        private fun needsEpisodePage(server: Server) = isSameSite(hostOf(server.url), "abyssplayer.com")
+
         /**
-         * Offers the site's player after every server failed. Not while a video is on screen: the
-         * app also looks up the next episode's links in the background, and that must stay quiet.
+         * Offers the player after every server failed. Not while a video is on screen: the app also
+         * looks up the next episode's links in the background, and that must stay quiet.
          */
-        suspend fun offer(episodeUrl: String, problems: List<String>) = withContext(Dispatchers.Main) {
+        suspend fun offer(
+            episodeUrl: String,
+            servers: List<Server>,
+            problems: List<String>,
+        ) = withContext(Dispatchers.Main) {
             delay(SETTLE_MS)
             val activity = CommonActivity.activity?.takeIf { !it.isFinishing && !it.isDestroyed } ?: return@withContext
             if (isPlayerOpen(activity)) return@withContext
+            val play = { SitePlayer(activity, episodeUrl, servers).show() }
+            if (CloudflareSession.alwaysUseSitePlayer) {
+                play()
+                return@withContext
+            }
             AlertDialog.Builder(activity)
                 .setTitle("No server gave a playable link")
-                .setMessage(problems.joinToString("\n") + "\n\nPlay it with the site's own player instead?")
-                .setPositiveButton("Play") { _, _ -> SitePlayer(activity, episodeUrl).show() }
+                .setMessage(problems.joinToString("\n") + "\n\nPlay it in the video host's own player instead?")
+                .setPositiveButton("Play") { _, _ -> play() }
+                .setNeutralButton("Always do this") { _, _ ->
+                    CloudflareSession.alwaysUseSitePlayer = true
+                    play()
+                }
                 .setNegativeButton("Cancel", null)
                 .show()
             Unit
@@ -202,14 +315,15 @@ object SitePlayerScripts {
         })()
     """.trimIndent()
 
-    val NEXT_SERVER = """
-        (function () {
-          var all = document.querySelectorAll('[data-embed-id]');
-          if (!all.length) return 0;
-          var current = 0;
-          for (var i = 0; i < all.length; i++) if (/(^|\s)active(\s|$)/.test(all[i].className)) current = i;
-          all[(current + 1) % all.length].click();
-          return all.length;
-        })()
+    /** Points the page's player at [url]. Done directly, so it doesn't depend on the site's scripts. */
+    fun selectServer(url: String): String = """
+        (function (url) {
+          var frame = document.querySelector('.episode-player-box iframe, .episode-player iframe');
+          if (!frame) return 'waiting';
+          if (frame.getAttribute('data-dorastream-url') === url) return 'done';
+          frame.setAttribute('data-dorastream-url', url);
+          if (frame.src !== url) frame.src = url;
+          return 'selected';
+        })(${JSONObject.quote(url)})
     """.trimIndent()
 }

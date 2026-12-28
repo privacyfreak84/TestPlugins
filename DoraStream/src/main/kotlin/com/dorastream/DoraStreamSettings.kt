@@ -69,6 +69,10 @@ object DoraStreamSettings {
                 CloudflareSession.earlyCheck = !CloudflareSession.earlyCheck
                 show(activity, site)
             },
+            "When no server works: ${if (CloudflareSession.alwaysUseSitePlayer) "open the host's player" else "ask"}" to {
+                CloudflareSession.alwaysUseSitePlayer = !CloudflareSession.alwaysUseSitePlayer
+                show(activity, site)
+            },
             "Delete saved pages (fetch everything again)" to { clearPages(activity) },
             "Clear Cloudflare cookies" to { clearCookies(activity, site) },
             "Recent activity (what failed and why)" to { showActivity(activity) },
