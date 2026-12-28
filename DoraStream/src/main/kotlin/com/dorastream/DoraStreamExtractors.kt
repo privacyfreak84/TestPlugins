@@ -25,6 +25,7 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.ensureActive
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.RequestBody.Companion.toRequestBody
 
@@ -64,7 +65,7 @@ open class ByseSX : ExtractorApi() {
         val frameUrl = details.path("embed_frame_url").asText(url)
         val frameUri = URI(frameUrl)
         val frameBase = frameUri.scheme + "://" + frameUri.authority
-        val frameCode = frameUri.path.trimEnd('/').substringAfterLast('/').ifBlank { embedCode }
+        val frameCode = embedCode
         val frameHeaders = mapOf(
             "Origin" to frameBase,
             "Referer" to frameUrl,
@@ -93,6 +94,8 @@ open class ByseSX : ExtractorApi() {
         val publicJwk = mapOf(
             "kty" to "EC",
             "crv" to "P-256",
+            "ext" to true,
+            "key_ops" to listOf("verify"),
             "x" to encodeBase64Url(publicKey.w.affineX.toFixed32()),
             "y" to encodeBase64Url(publicKey.w.affineY.toFixed32()),
         )

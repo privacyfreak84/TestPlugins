@@ -65,7 +65,7 @@ class CloudflareDialog(activity: Activity, private val page: CloudflareWebPage) 
             }
         }
         page.moveTo(pageHolder)
-        autoTick = CloudflareAutoTick(page.webView) { isShowing && !cancelled }
+        autoTick = CloudflareAutoTick(page.webView) { !cancelled && page.alive }
         // On a TV a smaller page is less to draw, and less distance for the pointer to cover.
         val pageWidth = if (isTv) dp(TV_PAGE_WIDTH_DP) else ViewGroup.LayoutParams.MATCH_PARENT
         val holderParams = LinearLayout.LayoutParams(pageWidth, 0, 1f)
