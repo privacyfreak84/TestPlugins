@@ -374,7 +374,7 @@ open class Abyass : ExtractorApi() {
             throw IllegalStateException("Abyss player page HTTP " + pageResponse.code + " on " + playerHost)
         }
         val html = pageResponse.text
-        val encoded = Regex("""(?:const|var)\\s+datas\\s*=\\s*"([^"]+)"""")
+        val encoded = Regex("""(?:const|var)\s+datas\s*=\s*"([^"]+)"""")
             .find(html)?.groupValues?.get(1)
 
         val streamHeaders = mapOf(
@@ -491,7 +491,7 @@ open class Abyass : ExtractorApi() {
         links += newExtractorLink(name, name + " - " + label, streamUrl, linkType) {
             this.referer = pageUrl
             this.headers = streamHeaders
-            quality = Regex("""(\\d{3,4})p?""")
+            quality = Regex("""(\d{3,4})p?""")
                 .find(label)?.groupValues?.get(1)?.toIntOrNull()
                 ?: Qualities.Unknown.value
         }
@@ -572,7 +572,7 @@ open class Abyass : ExtractorApi() {
         if (url.contains("ext=")) url else url + if (url.contains("?")) "&ext=.mp4" else "?ext=.mp4"
 
     private fun legacyAbyssUrl(html: String): String? {
-        val encoded = Regex("""(?<![\\w$])[\\w$]+='([A-Za-z0-9+/=]{30,})_'""")
+        val encoded = Regex("""(?<![\w$])[\w$]+='([A-Za-z0-9+/=]{30,})_'""")
             .find(html)?.groupValues?.get(1)
         if (!encoded.isNullOrBlank()) {
             val customAlphabet = "RB0fpH8ZEyVLkv7c2i6MAJ5u3IKFDxlS1NTsnGaqmXYdUrtzjwObCgQP94hoeW+/="
@@ -588,9 +588,9 @@ open class Abyass : ExtractorApi() {
             if (domain.isNotBlank() && id.isNotBlank()) return "https://" + domain.trim('/') + "/" + id
         }
 
-        val domain = Regex("""['"]domain['"]\\s*:\\s*['"]([^'"]+)['"]""")
+        val domain = Regex("""['"]domain['"]\s*:\s*['"]([^'"]+)['"]""")
             .find(html)?.groupValues?.get(1) ?: return null
-        val id = Regex("""['"]id['"]\\s*:\\s*['"]([^'"]+)['"]""")
+        val id = Regex("""['"]id['"]\s*:\s*['"]([^'"]+)['"]""")
             .find(html)?.groupValues?.get(1) ?: return null
         return "https://" + domain.trim('/') + "/" + id
     }
